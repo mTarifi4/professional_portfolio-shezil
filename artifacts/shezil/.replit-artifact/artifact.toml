@@ -1,0 +1,28 @@
+kind = "web"
+previewPath = "/"
+title = "Shezil – T1D Companion"
+description = "A bilingual-friendly personal companion for people living with type 1 diabetes, combining glucose and meal logging, mood journaling, gentle reminders, and clinician-configured settings."
+version = "1.0.0"
+id = "artifacts/shezil"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 18315
+
+[services.development]
+run = "pnpm --filter @workspace/shezil run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/shezil", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/shezil/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "18315"
+BASE_PATH = "/"
