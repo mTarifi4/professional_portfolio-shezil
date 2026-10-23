@@ -220,7 +220,7 @@ html[data-layout='compact'] .page-stack { gap: 12px; }
 @media (max-width: 640px) {
   .layout { display:block; }
   .sidebar { display:none; }
-  .main { padding:22px 16px 104px; }
+  .main { padding:calc(22px + env(safe-area-inset-top)) 16px 104px; }
   .topbar { margin-bottom:21px; }
   .date-chip { display:none; }
   .hero-panel { padding:21px;grid-template-columns:1fr;gap:17px; }
@@ -244,4 +244,121 @@ html[data-layout='compact'] .page-stack { gap: 12px; }
   .sidebar,.bottom-nav,.top-actions,.toolbar,.row-actions,.form-actions { display:none!important; }
   .layout { display:block; }.main { padding:0; }.glass { box-shadow:none; }
   body,.app-shell { background:white; }
+}
+
+/* Local voice logging */
+.voice-trigger {
+  border: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  color: #674451;
+  font-size: 11px;
+  font-weight: 800;
+  background: linear-gradient(145deg, #ffc5d0, #f6d5e7);
+  box-shadow: 0 7px 22px rgba(161, 94, 121, .2), inset 0 1px rgba(255,255,255,.8);
+  transition: transform .18s ease, box-shadow .18s ease;
+}
+.voice-trigger:hover { transform: translateY(-2px); box-shadow: 0 10px 25px rgba(161, 94, 121, .24), inset 0 1px rgba(255,255,255,.8); }
+.voice-trigger:active { transform: translateY(0) scale(.97); }
+.voice-trigger-desktop {
+  position: fixed;
+  right: 27px;
+  bottom: 27px;
+  z-index: 18;
+  width: 66px;
+  height: 66px;
+  flex-direction: column;
+  border-radius: 23px;
+}
+.voice-trigger-mobile { display: none; }
+.voice-panel {
+  position: fixed;
+  z-index: 35;
+  right: 26px;
+  bottom: 108px;
+  width: min(360px, calc(100vw - 32px));
+  padding: 19px;
+  border-color: rgba(255,255,255,.95);
+  box-shadow: 0 20px 60px rgba(108, 67, 85, .17);
+  animation: voice-panel-enter .2s ease-out both;
+}
+.voice-panel-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.voice-panel-head .eyebrow { margin:0 0 4px; }
+.voice-panel-head h2 { margin:0; font:800 20px var(--app-font-serif); color:#5e4651; }
+.voice-visualizer {
+  height:78px;
+  margin:17px 0 10px;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:5px;
+  border:1px solid #f3dce4;
+  border-radius:18px;
+  background: radial-gradient(ellipse at center, rgba(255,220,230,.55), rgba(248,239,250,.56) 70%);
+}
+.voice-visualizer i {
+  width:4px;
+  height:10px;
+  border-radius:8px;
+  background:linear-gradient(180deg,#dca4b7,#b9a9d5);
+  opacity:.58;
+  transform:scaleY(.65);
+  transform-origin:center;
+}
+.voice-visualizer.active i { animation: voice-wave .78s ease-in-out infinite alternate; opacity:.9; }
+.voice-visualizer.active i:nth-child(3n) { background:linear-gradient(180deg,#f1a8b8,#d0a7d2); animation-duration:.58s; }
+.voice-visualizer.active i:nth-child(4n) { animation-duration:.95s; }
+.voice-visualizer i:nth-child(1),.voice-visualizer i:nth-child(19) { animation-delay:-.12s; }
+.voice-visualizer i:nth-child(2),.voice-visualizer i:nth-child(18) { animation-delay:-.42s; }
+.voice-visualizer i:nth-child(3),.voice-visualizer i:nth-child(17) { animation-delay:-.25s; }
+.voice-visualizer i:nth-child(4),.voice-visualizer i:nth-child(16) { animation-delay:-.62s; }
+.voice-visualizer i:nth-child(5),.voice-visualizer i:nth-child(15) { animation-delay:-.32s; }
+.voice-visualizer i:nth-child(6),.voice-visualizer i:nth-child(14) { animation-delay:-.7s; }
+.voice-visualizer i:nth-child(7),.voice-visualizer i:nth-child(13) { animation-delay:-.18s; }
+.voice-visualizer i:nth-child(8),.voice-visualizer i:nth-child(12) { animation-delay:-.52s; }
+.voice-status { color:#735967; font-size:12px; line-height:1.55; min-height:20px; }
+.voice-transcript { margin-top:11px; padding:11px 12px; border-radius:14px; background:#fff4f7; border:1px solid #f4e2e8; }
+.voice-transcript span { display:block; color:#a27c8b; font-size:9px; font-weight:800; letter-spacing:.1em; text-transform:uppercase; }
+.voice-transcript p { min-height:18px; margin:5px 0 0; color:#67545d; font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
+.voice-fallback { margin-top:10px; padding:10px; border-radius:12px; color:#775c61; background:#fff0ee; font-size:11px; line-height:1.5; }
+.voice-listen-btn { width:100%; margin-top:12px; padding:11px 15px; border:0; border-radius:14px; display:flex; align-items:center; justify-content:center; gap:8px; background:#ffb6c1; color:#613f4a; font-size:12px; font-weight:800; }
+.voice-listen-btn.is-listening { background:#e9dcf2; color:#665278; }
+.voice-disclaimer { margin:11px 1px 0; color:#a18b94; font-size:10px; line-height:1.5; }
+.voice-panel-rtl { text-align:right; }
+.voice-panel-rtl .voice-panel-head { flex-direction:row-reverse; }
+.install-copy { margin:0; color:#8e7982; font-size:12px; line-height:1.65; }
+.install-copy p { margin:0 0 8px; }
+.install-hint { display:flex; align-items:center; gap:7px; color:#a27c8b; }
+.install-actions { display:grid; gap:12px; justify-items:start; }
+.install-actions .primary-btn { display:flex; align-items:center; gap:8px; }
+.install-note { margin:12px 0 0; color:#a18b94; font-size:10px; line-height:1.5; }
+@keyframes voice-wave { from { transform:scaleY(.5); } to { transform:scaleY(2.7); } }
+@keyframes voice-panel-enter { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
+@media (max-width: 640px) {
+  .voice-trigger-desktop { display:none; }
+  .voice-trigger-mobile {
+    display:flex;
+    position:fixed;
+    z-index:17;
+    left:50%;
+    bottom:calc(11px + env(safe-area-inset-bottom));
+    transform:translateX(-50%);
+    width:54px;
+    height:54px;
+    flex-direction:column;
+    gap:2px;
+    border:3px solid rgba(255,250,252,.96);
+    border-radius:19px;
+    box-shadow:0 7px 21px rgba(161,94,121,.25);
+    font-size:9px;
+  }
+  .voice-trigger-mobile:hover { transform:translate(-50%,-2px); }
+  .voice-panel { right:12px; bottom:calc(82px + env(safe-area-inset-bottom)); width:min(360px,calc(100vw - 24px)); }
+  .bottom-link { flex:1; }
+  .bottom-link:nth-child(3) { margin-right:38px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-visualizer.active i,.voice-panel { animation:none; }
 }

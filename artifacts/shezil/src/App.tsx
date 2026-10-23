@@ -3,21 +3,23 @@ import { Link, Route, Switch, Router as WouterRouter, useLocation } from 'wouter
 import {
   Activity, Bell, BookHeart, CalendarDays, CircleHelp,
   Download, Droplets, Heart, Home, Leaf, MessageCircle,
-  Plus, Printer, Search, Settings as SettingsIcon, ShieldAlert, Sparkles,
+  Mic, Plus, Printer, Search, Settings as SettingsIcon, ShieldAlert, Sparkles,
   Utensils, Wind, X,
 } from 'lucide-react';
+import { VoiceAssistant } from './VoiceAssistant';
+import { PwaInstallCard } from './components/PwaInstallCard';
 import './index.css';
 
 type LogType = 'glucose' | 'meal' | 'insulin' | 'ketone' | 'activity' | 'mood';
 type Log = { id: string; type: LogType; timestamp: string; value: string; unit: string; notes: string; tag: string };
 type CBTRecord = { id: string; trigger: string; thought: string; emotion: string; intensity: number; distortion: string; evidenceFor: string; evidenceAgainst: string; alternative: string; reRatedIntensity: number; createdAt: string };
 type Reminder = { id: string; title: string; time: string; enabled: boolean };
-type Settings = { language: 'en' | 'ar'; targetLow: number; targetHigh: number; postMealTarget: number; icrByMeal: { breakfast: number; lunch: number; dinner: number }; isf: number; voiceEnabled: boolean; speechSpeed: number; notifications: boolean };
+type Settings = { language: 'en' | 'ar'; targetLow: number; targetHigh: number; postMealTarget: number; icrByMeal: { breakfast: number; lunch: number; dinner: number }; isf: number; voiceEnabled: boolean; wakeEnabled: boolean; speechSpeed: number; notifications: boolean };
 type ChatMessage = { role: 'user' | 'companion'; text: string };
 type Store = { logs: Log[]; journal: CBTRecord[]; reminders: Reminder[]; settings: Settings };
 
 const KEYS = { logs: 'shezil.logs.v1', journal: 'shezil.journal.v1', reminders: 'shezil.reminders.v1', settings: 'shezil.settings.v1' };
-const defaultSettings: Settings = { language: 'en', targetLow: 70, targetHigh: 180, postMealTarget: 180, icrByMeal: { breakfast: 12, lunch: 14, dinner: 13 }, isf: 50, voiceEnabled: false, speechSpeed: 1, notifications: false };
+const defaultSettings: Settings = { language: 'en', targetLow: 70, targetHigh: 180, postMealTarget: 180, icrByMeal: { breakfast: 12, lunch: 14, dinner: 13 }, isf: 50, voiceEnabled: false, wakeEnabled: false, speechSpeed: 1, notifications: false };
 const starterReminders: Reminder[] = [
   { id: 'r1', title: 'Morning check-in', time: '08:00', enabled: true },
   { id: 'r2', title: 'Pause for lunch', time: '12:30', enabled: true },
@@ -143,6 +145,7 @@ function App() {
           {Object.entries(routeNames).map(([href, label]) => <Link key={href} href={href} className={`bottom-link ${path === href ? 'active' : ''}`} data-testid={`mobile-nav-${href === '/' ? 'home' : href.slice(1)}`}><span>{icons[href]}</span><span>{isArabic ? arNames[href] : label}</span></Link>)}
         </nav>
       </div>
+      <VoiceAssistant language={settings.language} voiceEnabled={settings.voiceEnabled} speechSpeed={settings.speechSpeed} wakeEnabled={settings.wakeEnabled} onSaveLog={saveLog} notify={notify} />
       {modal && <LogModal type={modal} onClose={() => setModal(null)} onSave={saveLog} />}
       {toast && <div className="toast" role="status" data-testid="status-toast">{toast}</div>}
     </div>
@@ -409,6 +412,7 @@ function SettingsPage({ settings, updateSetting, onReset, logs, journal, reminde
         <div className="form-group"><label htmlFor="layout-select">Page density</label><select id="layout-select" className="select-field" value={layout} onChange={(event) => setLayoutChoice(event.target.value)} data-testid="select-layout"><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select><small>Choose a roomier or more condensed layout.</small></div>
       </div>
     </section>
+    <PwaInstallCard />
     <section className="card glass">
       <div className="section-heading"><h2>Personal targets</h2><span className="eyebrow">SET WITH YOUR CLINICIAN</span></div>
       <p style={{ color: '#9a858d', fontSize: 11, lineHeight: 1.6, marginTop: -4 }}>Demo display preferences only. Use values from your clinician; these settings do not provide medical guidance.</p>
@@ -422,14 +426,15 @@ function SettingsPage({ settings, updateSetting, onReset, logs, journal, reminde
       <div className="section-heading"><h2>Clinician-entered values</h2><span className="eyebrow">YOUR PLAN ONLY</span></div>
       <p style={{ color: '#9a858d', fontSize: 11, lineHeight: 1.6, marginTop: -4 }}>Enter only values your own clinician has already prescribed. Shezil will not calculate or recommend doses using these settings.</p>
       <div className="form-grid">
-        {(['breakfast', 'lunch', 'dinner'] as const).map((meal) => numeric(`${meal[0].toUpperCase()}${meal.slice(1)} ICR`, settings.icrByMeal[meal], (value) => updateSetting('icrByMeal', { ...settings.icrByMeal, [meal]: value }), 'g/unit', `setting-icr-${meal}`))}
+        {(['breakfast', 'lunch', 'dinner'] as const).map((meal) => <div key={meal}>{numeric(`${meal[0].toUpperCase()}${meal.slice(1)} ICR`, settings.icrByMeal[meal], (value) => updateSetting('icrByMeal', { ...settings.icrByMeal, [meal]: value }), 'g/unit', `setting-icr-${meal}`)}</div>)}
         {numeric('ISF', settings.isf, (value) => updateSetting('isf', value), 'mg/dL per unit', 'setting-isf')}
       </div>
     </section>
     <section className="card glass">
       <div className="section-heading"><h2>Preferences</h2><span className="eyebrow">ON THIS DEVICE</span></div>
-      {toggle('Voice playback', 'Local interface preference; no voice service is connected.', settings.voiceEnabled, () => updateSetting('voiceEnabled', !settings.voiceEnabled), <Wind size={16} />)}
+      {toggle('Voice playback', 'Use browser text-to-speech for brief acknowledgements; available voices depend on your device.', settings.voiceEnabled, () => updateSetting('voiceEnabled', !settings.voiceEnabled), <Wind size={16} />)}
       {settings.voiceEnabled && <div className="form-group" style={{ padding: '12px 0' }}><label htmlFor="speech-speed">Speech speed · {settings.speechSpeed.toFixed(1)}×</label><input id="speech-speed" type="range" min=".7" max="1.4" step=".1" value={settings.speechSpeed} onChange={(event) => updateSetting('speechSpeed', Number(event.target.value))} /></div>}
+      {toggle('Ambient wake word', 'Optional browser speech recognition while this page is open and visible. Audio may be processed by your browser’s speech provider. Say “Hey Shezil” or “هاي شيزيل”.', settings.wakeEnabled, () => updateSetting('wakeEnabled', !settings.wakeEnabled), <Mic size={16} />)}
       {toggle('Reminders', 'Saved reminder preferences only; no background alerts are sent.', settings.notifications, () => updateSetting('notifications', !settings.notifications), <Bell size={16} />)}
     </section>
     <section className="card glass">
