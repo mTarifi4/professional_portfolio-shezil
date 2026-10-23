@@ -8,23 +8,33 @@ import {
 } from 'lucide-react';
 import { VoiceAssistant } from './VoiceAssistant';
 import { PwaInstallCard } from './components/PwaInstallCard';
+import { getScriptedCompanionReply, type InterfaceLanguage } from './lib/companion';
+import {
+  disableBackgroundReminders,
+  enableBackgroundReminders,
+  loadBackgroundReminders,
+  syncBackgroundReminders,
+  type ReminderKind,
+} from './lib/reminder-notifications';
 import './index.css';
 
 type LogType = 'glucose' | 'meal' | 'insulin' | 'ketone' | 'activity' | 'mood';
 type Log = { id: string; type: LogType; timestamp: string; value: string; unit: string; notes: string; tag: string };
 type CBTRecord = { id: string; trigger: string; thought: string; emotion: string; intensity: number; distortion: string; evidenceFor: string; evidenceAgainst: string; alternative: string; reRatedIntensity: number; createdAt: string };
-type Reminder = { id: string; title: string; time: string; enabled: boolean };
-type Settings = { language: 'en' | 'ar'; targetLow: number; targetHigh: number; postMealTarget: number; icrByMeal: { breakfast: number; lunch: number; dinner: number }; isf: number; voiceEnabled: boolean; wakeEnabled: boolean; speechSpeed: number; notifications: boolean };
+type Reminder = { id: string; title: string; time?: string; scheduledAt?: string; lastSentAt?: string | null; kind?: ReminderKind; enabled: boolean };
+type Settings = { language: InterfaceLanguage; targetLow: number; targetHigh: number; postMealTarget: number; icrByMeal: { breakfast: number; lunch: number; dinner: number }; isf: number; voiceEnabled: boolean; wakeEnabled: boolean; speechSpeed: number; notifications: boolean };
 type ChatMessage = { role: 'user' | 'companion'; text: string };
 type Store = { logs: Log[]; journal: CBTRecord[]; reminders: Reminder[]; settings: Settings };
 
 const KEYS = { logs: 'shezil.logs.v1', journal: 'shezil.journal.v1', reminders: 'shezil.reminders.v1', settings: 'shezil.settings.v1' };
 const defaultSettings: Settings = { language: 'en', targetLow: 70, targetHigh: 180, postMealTarget: 180, icrByMeal: { breakfast: 12, lunch: 14, dinner: 13 }, isf: 50, voiceEnabled: false, wakeEnabled: false, speechSpeed: 1, notifications: false };
 const starterReminders: Reminder[] = [
-  { id: 'r1', title: 'Morning check-in', time: '08:00', enabled: true },
-  { id: 'r2', title: 'Pause for lunch', time: '12:30', enabled: true },
-  { id: 'r3', title: 'Evening reflection', time: '20:30', enabled: false },
+  { id: 'r1', title: 'Morning check-in', kind: 'custom', time: '08:00', enabled: true },
+  { id: 'r2', title: 'Pause for lunch', kind: 'custom', time: '12:30', enabled: true },
+  { id: 'r3', title: 'Evening reflection', kind: 'custom', time: '20:30', enabled: false },
 ];
+const toDateTimeLocal = (date: Date) =>
+  new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 const hoursBack = (n: number) => new Date(Date.now() - n * 3600000).toISOString();
 const demoLogs: Log[] = [
   { id: 'l1', type: 'glucose', timestamp: hoursBack(0.3), value: '124', unit: 'mg/dL', notes: 'Steady trend', tag: 'in range' },
@@ -52,12 +62,6 @@ const icons: Record<string, ReactNode> = {
   '/planner': <CalendarDays size={18} />, '/settings': <SettingsIcon size={18} />,
 };
 const routeNames = { '/': 'Today', '/logbook': 'Logbook', '/journal': 'Journal', '/planner': 'Planner', '/settings': 'Settings' };
-const companionScripts = [
-  'I’m here with you. Want to pause and notice what feels most important right now?',
-  'That sounds like a lot to hold. Your care plan is the best guide for diabetes decisions; I can stay with you while you reflect.',
-  'Thanks for sharing that. What is one small thing that might help you feel more grounded in this moment?',
-  'You deserve support without judgment. I’m a scripted demo companion, not a clinician or source of dosing advice.',
-];
 const arNames: Record<string, string> = { '/': 'اليوم', '/logbook': 'السجل', '/journal': 'اليوميات', '/planner': 'المخطط', '/settings': 'الإعدادات' };
 const niceDate = (s: string) => new Date(s).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const typeLabels: Record<LogType, string> = { glucose: 'Glucose', meal: 'Meal', insulin: 'Insulin · as entered', ketone: 'Ketone', activity: 'Activity', mood: 'Mood' };
@@ -82,6 +86,45 @@ function App() {
   useEffect(() => { localStorage.setItem(KEYS.reminders, JSON.stringify(reminders)); }, [reminders]);
   useEffect(() => { localStorage.setItem(KEYS.settings, JSON.stringify(settings)); }, [settings]);
   useEffect(() => { if (!toast) return; const timer = window.setTimeout(() => setToast(''), 2600); return () => window.clearTimeout(timer); }, [toast]);
+  useEffect(() => {
+    if (!settings.notifications) return;
+    const timer = window.setTimeout(() => {
+      let cancelled = false;
+      void (async () => {
+        try {
+          const remote = await loadBackgroundReminders();
+          if (cancelled) return;
+          const remoteById = new Map(remote.reminders.map((reminder) => [reminder.id, reminder]));
+          const reconciled = reminders.map((reminder) => {
+            const serverReminder = remoteById.get(reminder.id);
+            return serverReminder?.lastSentAt && serverReminder.kind === 'post-meal'
+              ? { ...reminder, enabled: false, lastSentAt: serverReminder.lastSentAt }
+              : reminder;
+          });
+          const synced = await syncBackgroundReminders(reconciled);
+          if (cancelled) return;
+          const sentById = new Map(synced.map((reminder) => [reminder.id, reminder]));
+          setReminders((current) => {
+            let changed = false;
+            const next = current.map((reminder) => {
+              const serverReminder = sentById.get(reminder.id);
+              if (serverReminder?.lastSentAt && serverReminder.kind === 'post-meal' && reminder.enabled) {
+                changed = true;
+                return { ...reminder, enabled: false, lastSentAt: serverReminder.lastSentAt };
+              }
+              return reminder;
+            });
+            return changed ? next : current;
+          });
+        } catch (error) {
+          if (!cancelled) notify(error instanceof Error ? error.message : 'Could not sync background reminders.');
+        }
+      })();
+    }, 350);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [settings.notifications, reminders]);
   const notify = (message: string) => setToast(message);
   const sortedLogs = useMemo(() => [...logs].sort((a, b) => +new Date(b.timestamp) - +new Date(a.timestamp)), [logs]);
   const glucoseLogs = useMemo(() => logs.filter((log) => log.type === 'glucose').map((log) => Number(log.value)).filter(Number.isFinite), [logs]);
@@ -92,7 +135,18 @@ function App() {
   const rangeFlag = Number(currentGlucose) < settings.targetLow ? 'below' : Number(currentGlucose) > settings.targetHigh ? 'above' : 'in range';
   const updateSetting = <K extends keyof Settings>(key: K, value: Settings[K]) => setSettings((old) => ({ ...old, [key]: value }));
   const saveLog = (data: Omit<Log, 'id' | 'timestamp'> & { timestamp?: string }) => {
-    setLogs((old) => [{ ...data, id: makeId(), timestamp: data.timestamp ?? new Date().toISOString() }, ...old]);
+    const timestamp = data.timestamp ?? new Date().toISOString();
+    setLogs((old) => [{ ...data, id: makeId(), timestamp }, ...old]);
+    if (data.type === 'meal' && !data.timestamp) {
+      const scheduledAt = new Date(Date.now() + 2 * 60 * 60 * 1000);
+      setReminders((old) => [...old, {
+        id: makeId(),
+        title: 'Post-meal glucose re-check',
+        kind: 'post-meal',
+        scheduledAt: scheduledAt.toISOString(),
+        enabled: true,
+      }]);
+    }
     setModal(null); notify('Saved on this device.');
   };
   const removeLog = (id: string) => { setLogs((old) => old.filter((log) => log.id !== id)); notify('Entry removed.'); };
@@ -111,7 +165,7 @@ function App() {
   };
   const sendChat = (event: FormEvent) => {
     event.preventDefault(); const text = chatText.trim(); if (!text) return;
-    const response = companionScripts[chat.filter((item) => item.role === 'user').length % companionScripts.length];
+    const response = getScriptedCompanionReply(settings.language, chat.filter((item) => item.role === 'user').length);
     setChat((old) => [...old, { role: 'user', text }, { role: 'companion', text: response }]); setChatText('');
   };
   const path = location.startsWith('/logbook') ? '/logbook' : location.startsWith('/journal') ? '/journal' : location.startsWith('/planner') ? '/planner' : location.startsWith('/settings') ? '/settings' : '/';
@@ -136,7 +190,7 @@ function App() {
             <Route path="/"><Dashboard currentGlucose={currentGlucose} rangeFlag={rangeFlag} average={average} tir={tir} a1c={estimatedA1c} logs={sortedLogs} targetLow={settings.targetLow} targetHigh={settings.targetHigh} onQuick={setModal} chat={chat} chatText={chatText} setChatText={setChatText} sendChat={sendChat} /></Route>
             <Route path="/logbook"><Logbook logs={sortedLogs} filter={filter} setFilter={setFilter} query={query} setQuery={setQuery} onAdd={setModal} onDelete={removeLog} onExport={exportCsv} /></Route>
             <Route path="/journal"><Journal journal={journal} setJournal={setJournal} notify={notify} /></Route>
-            <Route path="/planner"><Planner reminders={reminders} setReminders={setReminders} notify={notify} /></Route>
+            <Route path="/planner"><Planner reminders={reminders} setReminders={setReminders} notify={notify} notificationsEnabled={settings.notifications} /></Route>
             <Route path="/settings"><SettingsPage settings={settings} updateSetting={updateSetting} onReset={resetDemo} logs={logs} journal={journal} reminders={reminders} notify={notify} /></Route>
             <Route><NotFound navigate={() => setLocation('/')} /></Route>
           </Switch>

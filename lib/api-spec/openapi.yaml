@@ -10,6 +10,10 @@ servers:
 tags:
   - name: health
     description: Health operations
+  - name: push
+    description: Device push notification setup
+  - name: reminders
+    description: Device reminder schedules
 paths:
   /healthz:
     get:
@@ -24,7 +28,120 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+  /push/public-key:
+    get:
+      operationId: getPushPublicKey
+      tags: [push]
+      summary: Get the application server public key for Web Push
+      responses:
+        "200":
+          description: Push subscription key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PushPublicKeyResponse"
+        "503":
+          description: Push is not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /push/subscription:
+    put:
+      operationId: upsertPushSubscription
+      tags: [push]
+      summary: Register this browser's push subscription
+      parameters:
+        - $ref: "#/components/parameters/ShezilDeviceToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PushSubscriptionInput"
+      responses:
+        "200":
+          description: Push subscription saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PushSubscriptionResponse"
+        "400":
+          description: Invalid subscription
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deletePushSubscription
+      tags: [push]
+      summary: Remove this browser's push subscription and reminders
+      parameters:
+        - $ref: "#/components/parameters/ShezilDeviceToken"
+      responses:
+        "204":
+          description: Push subscription removed
+  /reminders:
+    get:
+      operationId: getDeviceReminders
+      tags: [reminders]
+      summary: Get this device's server-synced reminders
+      parameters:
+        - $ref: "#/components/parameters/ShezilDeviceToken"
+      responses:
+        "200":
+          description: Current reminder schedules
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReminderSyncResponse"
+        "404":
+          description: Push subscription not registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      operationId: syncDeviceReminders
+      tags: [reminders]
+      summary: Sync this device's reminder schedules
+      parameters:
+        - $ref: "#/components/parameters/ShezilDeviceToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReminderSyncInput"
+      responses:
+        "200":
+          description: Schedules synced
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReminderSyncResponse"
+        "400":
+          description: Invalid reminder schedule
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Push subscription not registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 components:
+  parameters:
+    ShezilDeviceToken:
+      name: X-Shezil-Device
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 64
+        maxLength: 64
   schemas:
     HealthStatus:
       type: object
@@ -33,4 +150,104 @@ components:
           type: string
       required:
         - status
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+      required: [error]
+    PushPublicKeyResponse:
+      type: object
+      properties:
+        publicKey:
+          type: string
+      required: [publicKey]
+    PushSubscriptionKeys:
+      type: object
+      properties:
+        p256dh:
+          type: string
+        auth:
+          type: string
+      required: [p256dh, auth]
+    PushSubscriptionInput:
+      type: object
+      properties:
+        endpoint:
+          type: string
+          format: uri
+        keys:
+          $ref: "#/components/schemas/PushSubscriptionKeys"
+      required: [endpoint, keys]
+    PushSubscriptionResponse:
+      type: object
+      properties:
+        subscribed:
+          type: boolean
+      required: [subscribed]
+    ScheduledReminderInput:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 80
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+        kind:
+          type: string
+          enum: [custom, medication, post-meal]
+        enabled:
+          type: boolean
+        time:
+          type: string
+          pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+        scheduledAt:
+          type: string
+          format: date-time
+      required: [id, title, kind, enabled]
+    ScheduledReminder:
+      type: object
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        kind:
+          type: string
+          enum: [custom, medication, post-meal]
+        enabled:
+          type: boolean
+        time:
+          type: ["string", "null"]
+        scheduledAt:
+          type: ["string", "null"]
+        lastSentAt:
+          type: ["string", "null"]
+      required: [id, title, kind, enabled, time, scheduledAt, lastSentAt]
+    ReminderSyncInput:
+      type: object
+      properties:
+        timezone:
+          type: string
+          minLength: 1
+          maxLength: 100
+        reminders:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/ScheduledReminderInput"
+      required: [timezone, reminders]
+    ReminderSyncResponse:
+      type: object
+      properties:
+        timezone:
+          type: string
+        reminders:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScheduledReminder"
+      required: [timezone, reminders]
 
