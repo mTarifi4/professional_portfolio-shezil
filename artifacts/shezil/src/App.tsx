@@ -75,12 +75,13 @@ function App() {
   const [toast, setToast] = useState('');
   const [modal, setModal] = useState<LogType | 'bolus' | null>(null);
   const [chat, setChat] = useState<ChatMessage[]>([
-    { role: 'companion', text: 'Hi, I’m here for a gentle check-in. I’m a scripted demo companion, not a clinician.' },
+    { role: 'companion', text: getScriptedCompanionReply(settings.language, 0) },
   ]);
   const [chatText, setChatText] = useState('');
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
   const isArabic = settings.language === 'ar';
+  const notify = (message: string) => setToast(message);
   useEffect(() => { localStorage.setItem(KEYS.logs, JSON.stringify(logs)); }, [logs]);
   useEffect(() => { localStorage.setItem(KEYS.journal, JSON.stringify(journal)); }, [journal]);
   useEffect(() => { localStorage.setItem(KEYS.reminders, JSON.stringify(reminders)); }, [reminders]);
@@ -88,8 +89,8 @@ function App() {
   useEffect(() => { if (!toast) return; const timer = window.setTimeout(() => setToast(''), 2600); return () => window.clearTimeout(timer); }, [toast]);
   useEffect(() => {
     if (!settings.notifications) return;
+    let cancelled = false;
     const timer = window.setTimeout(() => {
-      let cancelled = false;
       void (async () => {
         try {
           const remote = await loadBackgroundReminders();
@@ -97,7 +98,9 @@ function App() {
           const remoteById = new Map(remote.reminders.map((reminder) => [reminder.id, reminder]));
           const reconciled = reminders.map((reminder) => {
             const serverReminder = remoteById.get(reminder.id);
-            return serverReminder?.lastSentAt && serverReminder.kind === 'post-meal'
+            return serverReminder?.scheduledAt
+              && !serverReminder.enabled
+              && Date.parse(serverReminder.scheduledAt) <= Date.now()
               ? { ...reminder, enabled: false, lastSentAt: serverReminder.lastSentAt }
               : reminder;
           });
@@ -108,7 +111,10 @@ function App() {
             let changed = false;
             const next = current.map((reminder) => {
               const serverReminder = sentById.get(reminder.id);
-              if (serverReminder?.lastSentAt && serverReminder.kind === 'post-meal' && reminder.enabled) {
+              if (serverReminder?.scheduledAt
+                && !serverReminder.enabled
+                && Date.parse(serverReminder.scheduledAt) <= Date.now()
+                && reminder.enabled) {
                 changed = true;
                 return { ...reminder, enabled: false, lastSentAt: serverReminder.lastSentAt };
               }
@@ -117,15 +123,24 @@ function App() {
             return changed ? next : current;
           });
         } catch (error) {
-          if (!cancelled) notify(error instanceof Error ? error.message : 'Could not sync background reminders.');
+          if (!cancelled && error instanceof Error && error.message.includes('no active push subscription')) {
+            setSettings((old) => ({ ...old, notifications: false }));
+            void navigator.serviceWorker?.ready
+              .then((registration) => registration.pushManager.getSubscription())
+              .then((subscription) => subscription?.unsubscribe())
+              .catch(() => undefined);
+            notify('The browser push subscription expired. Enable Reminders again to renew it.');
+          } else if (!cancelled) {
+            notify(error instanceof Error ? error.message : 'Could not sync background reminders.');
+          }
         }
       })();
     }, 350);
     return () => {
+      cancelled = true;
       window.clearTimeout(timer);
     };
   }, [settings.notifications, reminders]);
-  const notify = (message: string) => setToast(message);
   const sortedLogs = useMemo(() => [...logs].sort((a, b) => +new Date(b.timestamp) - +new Date(a.timestamp)), [logs]);
   const glucoseLogs = useMemo(() => logs.filter((log) => log.type === 'glucose').map((log) => Number(log.value)).filter(Number.isFinite), [logs]);
   const average = glucoseLogs.length ? Math.round(glucoseLogs.reduce((a, b) => a + b, 0) / glucoseLogs.length) : 0;
@@ -150,8 +165,16 @@ function App() {
     setModal(null); notify('Saved on this device.');
   };
   const removeLog = (id: string) => { setLogs((old) => old.filter((log) => log.id !== id)); notify('Entry removed.'); };
-  const resetDemo = () => {
+  const resetDemo = async () => {
     if (!window.confirm('Reset this local demo to its original sample data? Your current local edits will be removed.')) return;
+    if (settings.notifications) {
+      try {
+        await disableBackgroundReminders();
+      } catch {
+        notify('Could not remove the background notification subscription. Reset was cancelled.');
+        return;
+      }
+    }
     setLogs(demoLogs); setJournal([]); setReminders(starterReminders); setSettings(defaultSettings);
     notify('Demo reset on this device.');
   };
@@ -165,7 +188,7 @@ function App() {
   };
   const sendChat = (event: FormEvent) => {
     event.preventDefault(); const text = chatText.trim(); if (!text) return;
-    const response = getScriptedCompanionReply(settings.language, chat.filter((item) => item.role === 'user').length);
+    const response = getScriptedCompanionReply(settings.language, chat.filter((item) => item.role === 'user').length + 1);
     setChat((old) => [...old, { role: 'user', text }, { role: 'companion', text: response }]); setChatText('');
   };
   const path = location.startsWith('/logbook') ? '/logbook' : location.startsWith('/journal') ? '/journal' : location.startsWith('/planner') ? '/planner' : location.startsWith('/settings') ? '/settings' : '/';
@@ -399,47 +422,96 @@ function Journal({ journal, setJournal, notify }: { journal: CBTRecord[]; setJou
   </div>;
 }
 
-function Planner({ reminders, setReminders, notify }: { reminders: Reminder[]; setReminders: (updater: (old: Reminder[]) => Reminder[]) => void; notify: (message: string) => void }) {
+function Planner({ reminders, setReminders, notify, notificationsEnabled }: {
+  reminders: Reminder[];
+  setReminders: (updater: (old: Reminder[]) => Reminder[]) => void;
+  notify: (message: string) => void;
+  notificationsEnabled: boolean;
+}) {
   const [title, setTitle] = useState('');
   const [time, setTime] = useState('09:00');
+  const [category, setCategory] = useState<'custom' | 'medication'>('custom');
+  const [oneTime, setOneTime] = useState(false);
+  const [scheduledAt, setScheduledAt] = useState(() => toDateTimeLocal(new Date(Date.now() + 60_000)));
   const [editing, setEditing] = useState<string | null>(null);
   const save = (event: FormEvent) => {
-    event.preventDefault(); if (!title.trim()) return;
-    if (editing) {
-      setReminders((old) => old.map((reminder) => reminder.id === editing ? { ...reminder, title: title.trim(), time } : reminder));
-      notify('Reminder updated locally.');
+    event.preventDefault();
+    if (!title.trim()) return;
+    let schedule: Pick<Reminder, 'time' | 'scheduledAt'>;
+    if (oneTime) {
+      const chosenTime = new Date(scheduledAt);
+      if (!scheduledAt || !Number.isFinite(chosenTime.getTime()) || chosenTime <= new Date()) {
+        notify('Choose a future time for this one-time reminder.');
+        return;
+      }
+      schedule = { scheduledAt: chosenTime.toISOString(), time: undefined };
     } else {
-      setReminders((old) => [...old, { id: makeId(), title: title.trim(), time, enabled: true }].sort((a, b) => a.time.localeCompare(b.time)));
-      notify('Reminder added on this device.');
+      schedule = { time, scheduledAt: undefined };
     }
-    setTitle(''); setTime('09:00'); setEditing(null);
+    if (editing) {
+      setReminders((old) => old.map((reminder) => reminder.id === editing
+        ? { ...reminder, title: title.trim(), kind: category, enabled: true, lastSentAt: null, ...schedule }
+        : reminder));
+      notify(notificationsEnabled ? 'Reminder updated; syncing the background schedule.' : 'Reminder updated on this device.');
+    } else {
+      setReminders((old) => [...old, { id: makeId(), title: title.trim(), kind: category, enabled: true, ...schedule }]);
+      notify(notificationsEnabled ? 'Reminder added; syncing the background schedule.' : 'Reminder added on this device.');
+    }
+    setTitle('');
+    setTime('09:00');
+    setCategory('custom');
+    setOneTime(false);
+    setScheduledAt(toDateTimeLocal(new Date(Date.now() + 60_000)));
+    setEditing(null);
   };
-  const edit = (reminder: Reminder) => { setEditing(reminder.id); setTitle(reminder.title); setTime(reminder.time); };
-  const cancel = () => { setEditing(null); setTitle(''); setTime('09:00'); };
+  const edit = (reminder: Reminder) => {
+    setEditing(reminder.id);
+    setTitle(reminder.title);
+    setTime(reminder.time ?? '09:00');
+    setCategory(reminder.kind === 'medication' ? 'medication' : 'custom');
+    setOneTime(Boolean(reminder.scheduledAt));
+    setScheduledAt(reminder.scheduledAt
+      ? toDateTimeLocal(new Date(reminder.scheduledAt))
+      : toDateTimeLocal(new Date(Date.now() + 60_000)));
+  };
+  const cancel = () => {
+    setEditing(null);
+    setTitle('');
+    setTime('09:00');
+    setCategory('custom');
+    setOneTime(false);
+    setScheduledAt(toDateTimeLocal(new Date(Date.now() + 60_000)));
+  };
   return <div className="page-stack">
-    <p className="page-intro">Build gentle anchors into your day. These reminders are saved locally in this browser; this preview does not send background alerts.</p>
+    <p className="page-intro">{notificationsEnabled
+      ? 'Background reminders are enabled for this browser. Schedules sync to the notification server; delivery still depends on internet access and device notification settings.'
+      : 'Build gentle anchors into your day. Schedules stay on this device until you enable Reminders in Settings.'}</p>
     <section className="card glass">
       <div className="section-heading"><h2>{editing ? 'Edit reminder' : 'Add a reminder'}</h2><span className="eyebrow">YOUR RHYTHM</span></div>
       <form className="toolbar" onSubmit={save}>
-        <div className="form-group" style={{ flex: '1 1 220px' }}><label htmlFor="reminder-title">Reminder title</label><input id="reminder-title" className="field" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="e.g. Pause and check in" required data-testid="input-reminder-title" /></div>
-        <div className="form-group"><label htmlFor="reminder-time">Time</label><input id="reminder-time" className="field" type="time" value={time} onChange={(event) => setTime(event.target.value)} required /></div>
+        <div className="form-group" style={{ flex: '1 1 220px' }}><label htmlFor="reminder-title">Reminder title</label><input id="reminder-title" className="field" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="e.g. Pause and check in" maxLength={120} required data-testid="input-reminder-title" /></div>
+        <div className="form-group"><label htmlFor="reminder-category">Reminder type</label><select id="reminder-category" className="select-field" value={category} onChange={(event) => setCategory(event.target.value as 'custom' | 'medication')}><option value="custom">Custom schedule</option><option value="medication">Medication / insulin</option></select></div>
+        <div className="form-group"><label htmlFor="reminder-repeat">Schedule</label><select id="reminder-repeat" className="select-field" value={oneTime ? 'once' : 'daily'} onChange={(event) => setOneTime(event.target.value === 'once')}><option value="daily">Daily</option><option value="once">One time</option></select></div>
+        {oneTime
+          ? <div className="form-group"><label htmlFor="reminder-datetime">Date and time</label><input id="reminder-datetime" className="field" type="datetime-local" min={toDateTimeLocal(new Date(Date.now() + 60_000))} value={scheduledAt} onChange={(event) => setScheduledAt(event.target.value)} required /></div>
+          : <div className="form-group"><label htmlFor="reminder-time">Time</label><input id="reminder-time" className="field" type="time" value={time} onChange={(event) => setTime(event.target.value)} required /></div>}
         <button type="submit" className="primary-btn" style={{ alignSelf: 'end' }} data-testid="button-save-reminder">{editing ? 'Save changes' : 'Add reminder'}</button>
         {editing && <button type="button" className="secondary-btn" style={{ alignSelf: 'end' }} onClick={cancel}>Cancel</button>}
       </form>
     </section>
     <section className="card glass">
       <div className="section-heading"><h2>Your reminders</h2><span className="eyebrow">{reminders.filter((reminder) => reminder.enabled).length} ACTIVE</span></div>
-      {reminders.length === 0 ? <div className="empty-state">No reminders yet. Add one that fits your day.</div> : <div className="entry-list">{[...reminders].sort((a, b) => a.time.localeCompare(b.time)).map((reminder) => <article className="entry-card" key={reminder.id}>
-        <div className="entry-date" style={{ fontSize: 15, fontWeight: 800, color: '#977080' }}>{reminder.time}</div>
-        <div className="entry-content"><strong>{reminder.title}</strong><p>{reminder.enabled ? 'On · stored locally' : 'Paused'}</p></div>
+      {reminders.length === 0 ? <div className="empty-state">No reminders yet. Add one that fits your day.</div> : <div className="entry-list">{[...reminders].sort((a, b) => (a.scheduledAt ?? a.time ?? '').localeCompare(b.scheduledAt ?? b.time ?? '')).map((reminder) => <article className="entry-card" key={reminder.id}>
+        <div className="entry-date" style={{ fontSize: 13, fontWeight: 800, color: '#977080' }}>{reminder.scheduledAt ? new Date(reminder.scheduledAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : reminder.time}</div>
+        <div className="entry-content"><strong>{reminder.title}</strong><p>{reminder.enabled ? (notificationsEnabled ? 'On · server scheduled' : 'On · stored locally') : reminder.lastSentAt ? 'Delivered · one time' : 'Paused'} · {reminder.kind === 'post-meal' ? 'Post-meal re-check' : reminder.kind === 'medication' ? 'Medication / insulin' : reminder.scheduledAt ? 'One time' : 'Daily'}</p></div>
         <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
-          <button className={`toggle ${reminder.enabled ? 'on' : ''}`} aria-label={`${reminder.enabled ? 'Pause' : 'Enable'} ${reminder.title}`} aria-pressed={reminder.enabled} onClick={() => setReminders((old) => old.map((item) => item.id === reminder.id ? { ...item, enabled: !item.enabled } : item))} />
+          <button className={`toggle ${reminder.enabled ? 'on' : ''}`} aria-label={`${reminder.enabled ? 'Pause' : 'Enable'} ${reminder.title}`} aria-pressed={reminder.enabled} disabled={Boolean(reminder.scheduledAt && Date.parse(reminder.scheduledAt) <= Date.now())} onClick={() => setReminders((old) => old.map((item) => item.id === reminder.id ? { ...item, enabled: !item.enabled } : item))} />
           <button className="secondary-btn" onClick={() => edit(reminder)} aria-label={`Edit ${reminder.title}`}>Edit</button>
           <button className="danger-btn" onClick={() => { setReminders((old) => old.filter((item) => item.id !== reminder.id)); if (editing === reminder.id) cancel(); notify('Reminder removed.'); }} aria-label={`Delete ${reminder.title}`}>Remove</button>
         </div>
       </article>)}</div>}
     </section>
-    <div className="notice info"><Bell size={17} /><span>Reminder times are for planning only. The demo stores them in this browser and does not generate medical alerts or notify you when the app is closed.</span></div>
+    <div className="notice info"><Bell size={17} /><span>Logging a meal adds a one-time post-meal glucose re-check reminder for two hours later. Medication and insulin schedules are user-entered reminders, not dosing instructions.</span></div>
   </div>;
 }
 
@@ -448,9 +520,37 @@ function SettingsPage({ settings, updateSetting, onReset, logs, journal, reminde
   logs: Log[]; journal: CBTRecord[]; reminders: Reminder[]; notify: (message: string) => void;
 }) {
   const [layout, setLayout] = useState(() => localStorage.getItem('shezil.layout') ?? 'comfortable');
+  const [reminderBusy, setReminderBusy] = useState(false);
+  const [reminderError, setReminderError] = useState('');
   useEffect(() => { document.documentElement.dataset.layout = layout; }, [layout]);
   const setLayoutChoice = (value: string) => { setLayout(value); localStorage.setItem('shezil.layout', value); document.documentElement.dataset.layout = value; notify('Layout preference saved locally.'); };
-  const toggle = (label: string, description: string, value: boolean, onChange: () => void, icon: ReactNode) => <div className="setting-row"><div style={{ display: 'flex', alignItems: 'center', gap: 12 }}><span className="quick-icon">{icon}</span><div className="setting-label"><strong>{label}</strong><span>{description}</span></div></div><button className={`toggle ${value ? 'on' : ''}`} onClick={onChange} aria-label={label} aria-pressed={value} data-testid={`toggle-${label.toLowerCase().replaceAll(' ', '-')}`} /></div>;
+  const pushSupported = typeof window !== 'undefined'
+    && 'Notification' in window
+    && 'serviceWorker' in navigator
+    && 'PushManager' in window;
+  const toggle = (label: string, description: string, value: boolean, onChange: () => void, icon: ReactNode, disabled = false) => <div className="setting-row"><div style={{ display: 'flex', alignItems: 'center', gap: 12 }}><span className="quick-icon">{icon}</span><div className="setting-label"><strong>{label}</strong><span>{description}</span></div></div><button className={`toggle ${value ? 'on' : ''}`} onClick={onChange} aria-label={label} aria-pressed={value} disabled={disabled} data-testid={`toggle-${label.toLowerCase().replaceAll(' ', '-')}`} /></div>;
+  const toggleReminders = async () => {
+    if (reminderBusy) return;
+    setReminderBusy(true);
+    setReminderError('');
+    try {
+      if (settings.notifications) {
+        await disableBackgroundReminders();
+        updateSetting('notifications', false);
+        notify('Background reminder subscription removed from this device.');
+      } else {
+        await enableBackgroundReminders(reminders);
+        updateSetting('notifications', true);
+        notify('Background reminders are active on this device.');
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not update background reminders.';
+      setReminderError(message);
+      notify(message);
+    } finally {
+      setReminderBusy(false);
+    }
+  };
   const exportAll = () => {
     const payload = { exportedAt: new Date().toISOString(), logs, journal, reminders, settings };
     const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
@@ -458,11 +558,11 @@ function SettingsPage({ settings, updateSetting, onReset, logs, journal, reminde
   };
   const numeric = (label: string, value: number, onChange: (value: number) => void, unit: string, testId: string) => <div className="form-group"><label htmlFor={testId}>{label}</label><div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><input id={testId} className="field" type="number" min="1" value={value} onChange={(event) => onChange(Number(event.target.value))} data-testid={testId} /><small>{unit}</small></div></div>;
   return <div className="page-stack">
-    <p className="page-intro">Make this space yours. These preferences and values stay in your browser and are not sent anywhere.</p>
+    <p className="page-intro">Most Shezil data stays in this browser. Enabling background alerts syncs reminder schedules and a browser push subscription to the notification server.</p>
     <section className="card glass">
       <div className="section-heading"><h2>Language & layout</h2><span className="eyebrow">PERSONALIZE</span></div>
       <div className="form-grid">
-        <div className="form-group"><label htmlFor="language-select">Interface language</label><select id="language-select" className="select-field" value={settings.language} onChange={(event) => updateSetting('language', event.target.value as Settings['language'])} data-testid="select-language"><option value="en">English · LTR</option><option value="ar">العربية · RTL</option></select><small>Navigation supports English and Arabic direction.</small></div>
+        <div className="form-group"><label htmlFor="language-select">Interface language</label><select id="language-select" className="select-field" value={settings.language} onChange={(event) => updateSetting('language', event.target.value as Settings['language'])} data-testid="select-language"><option value="en">English · LTR</option><option value="ar">العربية · RTL</option><option value="bi">Bilingual (عربي + English)</option></select><small>{settings.language === 'bi' ? 'Companion text and speech blend conversational Arabic with English clinical terms; layout stays LTR.' : 'Navigation supports English and Arabic direction.'}</small></div>
         <div className="form-group"><label htmlFor="layout-select">Page density</label><select id="layout-select" className="select-field" value={layout} onChange={(event) => setLayoutChoice(event.target.value)} data-testid="select-layout"><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select><small>Choose a roomier or more condensed layout.</small></div>
       </div>
     </section>
@@ -489,11 +589,19 @@ function SettingsPage({ settings, updateSetting, onReset, logs, journal, reminde
       {toggle('Voice playback', 'Use browser text-to-speech for brief acknowledgements; available voices depend on your device.', settings.voiceEnabled, () => updateSetting('voiceEnabled', !settings.voiceEnabled), <Wind size={16} />)}
       {settings.voiceEnabled && <div className="form-group" style={{ padding: '12px 0' }}><label htmlFor="speech-speed">Speech speed · {settings.speechSpeed.toFixed(1)}×</label><input id="speech-speed" type="range" min=".7" max="1.4" step=".1" value={settings.speechSpeed} onChange={(event) => updateSetting('speechSpeed', Number(event.target.value))} /></div>}
       {toggle('Ambient wake word', 'Optional browser speech recognition while this page is open and visible. Audio may be processed by your browser’s speech provider. Say “Hey Shezil” or “هاي شيزيل”.', settings.wakeEnabled, () => updateSetting('wakeEnabled', !settings.wakeEnabled), <Mic size={16} />)}
-      {toggle('Reminders', 'Saved reminder preferences only; no background alerts are sent.', settings.notifications, () => updateSetting('notifications', !settings.notifications), <Bell size={16} />)}
+      {toggle('Reminders', settings.notifications
+        ? 'Background alerts are active for this browser. Reminder titles, times, and a push subscription are on the notification server; glucose logs and CBT entries stay local.'
+        : pushSupported
+          ? 'Enable server-scheduled alerts for medication/insulin, post-meal re-checks, and custom reminders—even when Shezil is closed. Reminder titles/times and a push subscription sync; glucose logs and CBT entries stay local.'
+          : 'Background push is not supported in this browser context. Install Shezil to the Home Screen on supported iPhones or try a supported browser.',
+      settings.notifications, () => void toggleReminders(), <Bell size={16} />, (!pushSupported && !settings.notifications) || reminderBusy)}
+      {reminderError && <div className="notice warn" role="status">{reminderError}</div>}
+      {reminderBusy && <p className="page-intro" role="status">Updating notification permission and schedule…</p>}
+      {settings.notifications && <p className="page-intro">Delivery is best-effort and requires internet access, notification permission, an installed/eligible browser, and the notification server to be online. These alerts are reminders, not medical monitoring.</p>}
     </section>
     <section className="card glass">
       <div className="section-heading"><h2>Your local data</h2><span className="eyebrow">PRIVATE BY DESIGN</span></div>
-      <p style={{ color: '#8e7982', fontSize: 12, lineHeight: 1.65 }}>Entries are stored in this browser’s local storage. Export a copy to your device or reset the sample demo. No account or server is connected.</p>
+      <p style={{ color: '#8e7982', fontSize: 12, lineHeight: 1.65 }}>Glucose logs and CBT reflections stay in this browser. If Reminders is enabled, only reminder titles, schedules, and the browser push subscription sync to the notification server. Export a copy or reset the sample demo.</p>
       <div className="toolbar"><button className="primary-btn" onClick={exportAll} data-testid="button-export-data"><Download size={14} style={{ verticalAlign: 'middle', marginRight: 6 }} />Export all data</button><button className="danger-btn" onClick={onReset} data-testid="button-reset-demo">Reset demo data</button></div>
     </section>
   </div>;

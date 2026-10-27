@@ -125,7 +125,12 @@ export async function loadBackgroundReminders() {
 export async function disableBackgroundReminders() {
   const token = getDeviceToken();
   await request<void>("/push/subscription", token, { method: "DELETE" });
-  const registration = await navigator.serviceWorker.getRegistration();
-  const subscription = await registration?.pushManager.getSubscription();
-  if (subscription) await subscription.unsubscribe();
+  if (!("serviceWorker" in navigator)) return;
+  try {
+    const registration = await navigator.serviceWorker.getRegistration();
+    const subscription = await registration?.pushManager.getSubscription();
+    if (subscription) await subscription.unsubscribe();
+  } catch {
+    // The server schedule has already been removed; browser cleanup is best-effort.
+  }
 }

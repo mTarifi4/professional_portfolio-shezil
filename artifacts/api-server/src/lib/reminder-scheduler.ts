@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import {
   db,
   shezilPushDevicesTable,
@@ -10,6 +10,7 @@ import { configureWebPush, webPush } from "./push-config";
 
 const POLL_INTERVAL_MS = 15_000;
 const PUSH_TTL_SECONDS = 180;
+const ONE_TIME_EXPIRY_MS = PUSH_TTL_SECONDS * 1000;
 let timer: NodeJS.Timeout | undefined;
 let running = false;
 
@@ -45,7 +46,10 @@ function isDue(reminder: StoredReminder, now: Date, timezone: string) {
   }
   if (!reminder.time) return false;
   const local = timeZoneParts(now, timezone);
-  return reminder.time === local.time && reminder.lastSentAt?.slice(0, 10) !== local.day;
+  const lastSentDay = reminder.lastSentAt
+    ? timeZoneParts(new Date(reminder.lastSentAt), timezone).day
+    : null;
+  return reminder.time === local.time && lastSentDay !== local.day;
 }
 
 async function runSchedulerPass() {
@@ -66,6 +70,22 @@ async function runSchedulerPass() {
       }
       let reminders = [...device.reminders];
       for (const reminder of reminders) {
+        const scheduledAt = reminder.scheduledAt ? new Date(reminder.scheduledAt).getTime() : null;
+        if (
+          reminder.enabled &&
+          scheduledAt !== null &&
+          now.getTime() - scheduledAt > ONE_TIME_EXPIRY_MS &&
+          !reminder.lastSentAt
+        ) {
+          reminders = reminders.map((item) =>
+            item.id === reminder.id ? { ...item, enabled: false } : item,
+          );
+          await db
+            .update(shezilPushDevicesTable)
+            .set({ reminders, updatedAt: new Date() })
+            .where(eq(shezilPushDevicesTable.deviceKey, device.deviceKey));
+          continue;
+        }
         if (!isDue(reminder, now, device.timezone)) continue;
         const payload = {
           title: reminder.title,

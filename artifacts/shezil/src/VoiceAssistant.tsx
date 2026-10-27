@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Mic, MicOff, X } from 'lucide-react';
+import { getVoiceCopy, type InterfaceLanguage } from './lib/companion';
 
 type VoiceLog = { type: 'glucose' | 'meal' | 'mood'; value: string; unit: string; notes: string; tag: string };
 type Props = {
-  language: 'en' | 'ar';
+  language: InterfaceLanguage;
   voiceEnabled: boolean;
   speechSpeed: number;
   wakeEnabled: boolean;
@@ -57,11 +58,21 @@ function parseCommand(raw: string): VoiceLog | null {
   return null;
 }
 
-function friendlyError(error: string, language: 'en' | 'ar') {
-  if (error === 'not-allowed' || error === 'service-not-allowed') return language === 'ar' ? 'تم رفض إذن الميكروفون. يمكنك تفعيله من إعدادات المتصفح.' : 'Microphone permission was denied. You can allow it in your browser settings.';
-  if (error === 'audio-capture') return language === 'ar' ? 'لم يتم العثور على ميكروفون متاح.' : 'No microphone is available.';
-  if (error === 'network') return language === 'ar' ? 'تعذر على المتصفح إكمال التعرف على الكلام.' : 'The browser could not complete speech recognition.';
-  return language === 'ar' ? 'توقف الاستماع. جرّب مرة أخرى.' : 'Listening stopped. Please try again.';
+function localized(language: InterfaceLanguage, english: string, arabic: string, bilingual = english) {
+  return language === 'ar' ? arabic : language === 'bi' ? bilingual : english;
+}
+
+function friendlyError(error: string, language: InterfaceLanguage) {
+  if (error === 'not-allowed' || error === 'service-not-allowed') {
+    return localized(language, 'Microphone permission was denied. You can allow it in your browser settings.', 'تم رفض إذن الميكروفون. يمكنك تفعيله من إعدادات المتصفح.', 'تم رفض microphone permission. تقدر تفعّله من browser settings.');
+  }
+  if (error === 'audio-capture') {
+    return localized(language, 'No microphone is available.', 'لم يتم العثور على ميكروفون متاح.', 'ما في microphone متاح على هذا الجهاز.');
+  }
+  if (error === 'network') {
+    return localized(language, 'The browser could not complete speech recognition.', 'تعذر على المتصفح إكمال التعرف على الكلام.', 'تعذر على browser إكمال speech recognition.');
+  }
+  return localized(language, 'Listening stopped. Please try again.', 'توقف الاستماع. جرّب مرة أخرى.', 'توقف listening. جرّب مرة ثانية.');
 }
 
 export function VoiceAssistant({ language, voiceEnabled, speechSpeed, wakeEnabled, onSaveLog, notify }: Props) {
@@ -90,32 +101,47 @@ export function VoiceAssistant({ language, voiceEnabled, speechSpeed, wakeEnable
   const say = useCallback((message: string) => {
     if (!voiceRef.current || !('speechSynthesis' in window)) return;
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(message);
-    utterance.lang = languageRef.current === 'ar' ? 'ar' : 'en-US';
-    utterance.rate = speedRef.current;
-    const languagePrefix = languageRef.current === 'ar' ? 'ar' : 'en';
-    const preferredVoice = window.speechSynthesis.getVoices().find((voice) =>
-      voice.lang.toLowerCase().startsWith(languagePrefix),
-    );
-    if (preferredVoice) utterance.voice = preferredVoice;
-    utterance.onstart = () => setSpeaking(true);
-    utterance.onend = () => setSpeaking(false);
-    utterance.onerror = () => setSpeaking(false);
-    window.speechSynthesis.speak(utterance);
+    const activeLanguage = languageRef.current;
+    const parts = activeLanguage === 'bi'
+      ? (message.match(/[\u0600-\u06FF\u0750-\u077F]+|[^\u0600-\u06FF\u0750-\u077F]+/g) ?? [message])
+          .map((text) => ({ text, prefix: /[\u0600-\u06FF\u0750-\u077F]/.test(text) ? 'ar' : 'en' }))
+      : [{ text: message, prefix: activeLanguage === 'ar' ? 'ar' : 'en' }];
+    parts.forEach((part, index) => {
+      const utterance = new SpeechSynthesisUtterance(part.text);
+      utterance.lang = part.prefix === 'ar' ? 'ar-SA' : 'en-US';
+      utterance.rate = speedRef.current;
+      const preferredVoice = window.speechSynthesis.getVoices().find((voice) =>
+        voice.lang.toLowerCase().startsWith(part.prefix),
+      );
+      if (preferredVoice) utterance.voice = preferredVoice;
+      utterance.onstart = () => setSpeaking(true);
+      if (index === parts.length - 1) utterance.onend = () => setSpeaking(false);
+      utterance.onerror = () => setSpeaking(false);
+      window.speechSynthesis.speak(utterance);
+    });
   }, []);
 
   const processCommand = useCallback((text: string) => {
     const command = parseCommand(text);
     if (!command) {
-      const reply = languageRef.current === 'ar' ? 'لم أفهم الأمر. جرّب تسجيل قراءة السكر أو الوجبة أو الحالة المزاجية.' : 'I didn’t catch that. Try logging glucose, a meal, or a mood.';
+      const reply = getVoiceCopy(languageRef.current, 'not-understood');
       setStatus(reply);
       return;
     }
     saveRef.current(command);
-    const confirmation = languageRef.current === 'ar' ? 'تمت إضافة إدخالك إلى السجل على هذا الجهاز.' : 'Your entry was added to this device.';
+    const confirmation = localized(
+      languageRef.current,
+      'Your entry was added to this device.',
+      'تمت إضافة إدخالك إلى السجل على هذا الجهاز.',
+      command.type === 'meal'
+        ? 'تم تسجيل meal. A Postprandial glucose re-check reminder is set for two hours.'
+        : command.type === 'glucose'
+          ? 'تم تسجيل glucose reading. Basal dose و ICR و Correction Bolus تبقى حسب care plan تبعك.'
+          : 'تم تسجيل mood check-in. We can continue with CBT reframing if you like.',
+    );
     setStatus(confirmation);
     setError('');
-    say(languageRef.current === 'ar' ? 'تم تسجيل إدخالك.' : 'Your entry is saved.');
+    say(languageRef.current === 'bi' ? confirmation : getVoiceCopy(languageRef.current, 'saved'));
   }, [say]);
 
   const stopRecognition = useCallback((abort = false) => {
@@ -130,7 +156,7 @@ export function VoiceAssistant({ language, voiceEnabled, speechSpeed, wakeEnable
   const startRecognition = useCallback((ambient: boolean) => {
     const Constructor = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!Constructor) {
-      setError(languageRef.current === 'ar' ? 'التعرف على الكلام غير مدعوم في هذا المتصفح. يمكنك استخدام الإدخال اليدوي.' : 'Speech recognition is not supported in this browser. You can still enter logs manually.');
+       setError(localized(languageRef.current, 'Speech recognition is not supported in this browser. You can still enter logs manually.', 'التعرف على الكلام غير مدعوم في هذا المتصفح. يمكنك استخدام الإدخال اليدوي.', 'Speech recognition غير مدعوم في هذا browser. استخدم الإدخال اليدوي.'));
       setStatus('');
       return;
     }
@@ -141,7 +167,7 @@ export function VoiceAssistant({ language, voiceEnabled, speechSpeed, wakeEnable
       restartingRef.current = false;
       armedRef.current = false;
       const instance = new Constructor();
-      instance.lang = languageRef.current === 'ar' ? 'ar-SA' : 'en-US';
+       instance.lang = languageRef.current === 'en' ? 'en-US' : 'ar-SA';
       instance.continuous = ambient;
       instance.interimResults = true;
       instance.onresult = (event) => {
@@ -159,8 +185,8 @@ export function VoiceAssistant({ language, voiceEnabled, speechSpeed, wakeEnable
           if (phraseMatch) {
             setOpen(true);
             setError('');
-            setStatus(languageRef.current === 'ar' ? 'أنا أستمع الآن. قل أمرك.' : 'I’m listening. Say your command.');
-            say(languageRef.current === 'ar' ? 'أنا أستمع الآن.' : 'I’m listening.');
+             setStatus(localized(languageRef.current, 'I’m listening. Say your command.', 'أنا أستمع الآن. قل أمرك.', 'أنا أستمع الآن. Say your command.'));
+             say(getVoiceCopy(languageRef.current, 'listening'));
             const commandPart = finalText.replace(wakePattern, '').trim();
             if (commandPart) processCommand(commandPart);
             else armedRef.current = true;
@@ -198,13 +224,13 @@ export function VoiceAssistant({ language, voiceEnabled, speechSpeed, wakeEnable
       instance.start();
       setListening(true);
       setError('');
-      setStatus(ambient
-        ? (languageRef.current === 'ar' ? 'الاستماع الاختياري نشط أثناء ظهور هذه الصفحة.' : 'Optional wake listening is active while this page is visible.')
-        : (languageRef.current === 'ar' ? 'أستمع الآن…' : 'Listening now…'));
+       setStatus(ambient
+         ? localized(languageRef.current, 'Optional wake listening is active while this page is visible.', 'الاستماع الاختياري نشط أثناء ظهور هذه الصفحة.', 'Wake listening شغال طالما الصفحة ظاهرة.')
+         : localized(languageRef.current, 'Listening now…', 'أستمع الآن…', 'أستمع الآن… Listening.'));
       if (!ambient) setOpen(true);
     } catch {
       setListening(false);
-      setError(languageRef.current === 'ar' ? 'تعذر بدء الميكروفون. تحقق من إذن المتصفح.' : 'Could not start the microphone. Check browser permission.');
+       setError(localized(languageRef.current, 'Could not start the microphone. Check browser permission.', 'تعذر بدء الميكروفون. تحقق من إذن المتصفح.', 'تعذر تشغيل microphone. تحقق من browser permission.'));
     }
   }, [processCommand, stopRecognition]);
 
@@ -214,7 +240,7 @@ export function VoiceAssistant({ language, voiceEnabled, speechSpeed, wakeEnable
       return;
     }
     if (!supported) {
-      setError(language === 'ar' ? 'التعرف على الكلام غير مدعوم في هذا المتصفح.' : 'Speech recognition is not supported in this browser.');
+       setError(localized(language, 'Speech recognition is not supported in this browser.', 'التعرف على الكلام غير مدعوم في هذا المتصفح.', 'Speech recognition غير مدعوم في هذا browser.'));
       return;
     }
     const onVisibility = () => {
@@ -252,29 +278,29 @@ export function VoiceAssistant({ language, voiceEnabled, speechSpeed, wakeEnable
     if (!wakeEnabled) stopRecognition();
   };
   const isArabic = language === 'ar';
-  const buttonLabel = isArabic ? 'افتح التسجيل الصوتي' : 'Open voice logging';
+   const buttonLabel = localized(language, 'Open voice logging', 'افتح التسجيل الصوتي', 'افتح voice logging');
   const trigger = (mobile: boolean) => <button type="button" className={`voice-trigger ${mobile ? 'voice-trigger-mobile' : 'voice-trigger-desktop'}`} onClick={() => { if (open) closePanel(); else { setOpen(true); setError(''); } }} aria-label={buttonLabel} aria-expanded={open} data-testid={mobile ? 'button-voice-mobile' : 'button-voice-desktop'}>
-    <Mic size={20} /><span>{isArabic ? 'صوت' : 'Voice'}</span>
+     <Mic size={20} /><span>{localized(language, 'Voice', 'صوت', 'صوت · Voice')}</span>
   </button>;
   return <>
     {trigger(true)}
     {trigger(false)}
     {open && <section className={`voice-panel glass ${isArabic ? 'voice-panel-rtl' : ''}`} role="dialog" aria-modal="false" aria-labelledby="voice-panel-title" dir={isArabic ? 'rtl' : 'ltr'}>
       <div className="voice-panel-head">
-        <div><p className="eyebrow">{isArabic ? 'تسجيل على هذا الجهاز' : 'ON-DEVICE LOGGING'}</p><h2 id="voice-panel-title">{isArabic ? 'تسجيل صوتي' : 'Voice log'}</h2></div>
+       <div><p className="eyebrow">{localized(language, 'ON-DEVICE LOGGING', 'تسجيل على هذا الجهاز', 'تسجيل على هذا الجهاز · ON-DEVICE LOGGING')}</p><h2 id="voice-panel-title">{localized(language, 'Voice log', 'تسجيل صوتي', 'تسجيل صوتي · Voice log')}</h2></div>
         <button type="button" className="icon-button" onClick={closePanel} aria-label={isArabic ? 'إغلاق' : 'Close voice logging'}><X size={17} /></button>
       </div>
       <div className={`voice-visualizer ${listening || speaking ? 'active' : ''}`} role="img" aria-label={speaking ? (isArabic ? 'شي زيل تتحدث' : 'Shezil is speaking') : listening ? (isArabic ? 'الميكروفون يستمع' : 'Microphone is listening') : (isArabic ? 'الموجة الصوتية متوقفة' : 'Audio waveform idle')}>
         {Array.from({ length: 19 }, (_, index) => <i key={index} style={{ '--wave-index': index } as CSSProperties} />)}
       </div>
-      <div className="voice-status" role="status" aria-live="polite">{error || status || (isArabic ? 'قل: سجّل قراءة السكر، وجبة، أو حالتي المزاجية.' : 'Say: log glucose, a meal, or my mood.')}</div>
-      <div className="voice-transcript" aria-live="polite"><span>{isArabic ? 'النص' : 'Transcript'}</span><p>{transcript || (isArabic ? 'سيظهر كلامك هنا.' : 'Your words will appear here.')}</p></div>
-      {!supported && <div className="voice-fallback">{isArabic ? 'هذا المتصفح لا يدعم التعرف على الكلام. استخدم نموذج التسجيل اليدوي من السجل.' : 'This browser does not support speech recognition. Use the manual log form in Logbook.'}</div>}
+       <div className="voice-status" role="status" aria-live="polite">{error || status || localized(language, 'Say: log glucose, a meal, or my mood.', 'قل: سجّل قراءة السكر أو وجبة أو حالتي المزاجية.', 'قل: سجّل glucose reading، meal، أو mood check-in.')}</div>
+       <div className="voice-transcript" aria-live="polite"><span>{localized(language, 'Transcript', 'النص', 'النص · Transcript')}</span><p>{transcript || localized(language, 'Your words will appear here.', 'سيظهر كلامك هنا.', 'سيظهر كلامك هنا · Your words will appear here.')}</p></div>
+       {!supported && <div className="voice-fallback">{localized(language, 'This browser does not support speech recognition. Use the manual log form in Logbook.', 'هذا المتصفح لا يدعم التعرف على الكلام. استخدم نموذج التسجيل اليدوي من السجل.', 'Speech recognition غير مدعوم في هذا browser. استخدم نموذج التسجيل اليدوي من Logbook.')}</div>}
       {supported && <button type="button" className={`voice-listen-btn ${listening && !ambientRef.current ? 'is-listening' : ''}`} onClick={manualListen} data-testid="button-voice-listen" aria-pressed={listening && !ambientRef.current}>
         {listening && !ambientRef.current ? <MicOff size={17} /> : <Mic size={17} />}
-        {listening && !ambientRef.current ? (isArabic ? 'إيقاف الاستماع' : 'Stop listening') : (isArabic ? 'ابدأ الاستماع' : 'Listen once')}
+         {listening && !ambientRef.current ? localized(language, 'Stop listening', 'إيقاف الاستماع', 'إيقاف listening') : localized(language, 'Listen once', 'ابدأ الاستماع', 'ابدأ listening')}
       </button>}
-      <p className="voice-disclaimer">{isArabic ? 'قد يعالج مزود خدمة التعرف على الكلام في المتصفح الصوت أو النص. تُحفظ الإدخالات المكتشفة محليًا فقط. يتوقف الاستماع عند إخفاء الصفحة أو إغلاقها، ولا يقدم نصائح علاجية.' : 'Your browser’s speech-recognition provider may process audio or transcripts. Detected entries are saved locally only. Listening stops when this page is hidden or closed; no treatment advice is provided.'}</p>
+       <p className="voice-disclaimer">{localized(language, 'Your browser’s speech-recognition provider may process audio or transcripts. Detected entries are saved locally only. Listening stops when this page is hidden or closed; no treatment advice is provided.', 'قد يعالج مزود خدمة التعرف على الكلام في المتصفح الصوت أو النص. تُحفظ الإدخالات المكتشفة محليًا فقط. يتوقف الاستماع عند إخفاء الصفحة أو إغلاقها، ولا يقدم نصائح علاجية.', 'قد يعالج browser speech provider الصوت أو transcript. الإدخالات تُحفظ محليًا فقط، والاستماع يتوقف عند إخفاء الصفحة. No treatment advice.')}</p>
     </section>}
   </>;
 }

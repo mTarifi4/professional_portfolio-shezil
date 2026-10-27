@@ -5,7 +5,7 @@ import { ErrorBoundary } from '@/components/error-boundary';
 
 import './index.css';
 
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+if ('serviceWorker' in navigator) {
   const serviceWorkerUrl = new URL(
     `${import.meta.env.BASE_URL}sw.js`,
     window.location.origin,

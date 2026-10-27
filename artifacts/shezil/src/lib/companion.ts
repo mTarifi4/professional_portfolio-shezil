@@ -4,7 +4,7 @@ export type InterfaceLanguage = "en" | "ar" | "bi";
  * Prompt guidance for a future connected model. The current companion is
  * deliberately scripted and does not send this prompt to an AI service.
  */
-export const SHEZIL_BILINGUAL_SYSTEM_PROMPT = `Speak naturally in conversational Arabic mixed with fluent English medical and everyday terminology. In Bilingual mode, use Arabic grammar and code-switch clinical phrases such as Basal dose, ICR, Correction Bolus, Postprandial, HbA1c, and Time in Range without awkward word-for-word translation. Respect the user's chosen language and dialect; address them as دكتورة only when appropriate. Be warm, direct, and nonjudgmental. Never invent or recommend insulin doses, corrections, ratios, targets, or treatment changes; defer to the user's clinician-authored care plan. Do not claim to be a licensed clinician or imply that a scripted response is AI-generated medical advice. For severe symptoms or emergencies, direct the user to local emergency care.`;
+export const SHEZIL_BILINGUAL_SYSTEM_PROMPT = `Speak naturally in conversational Arabic mixed with fluent English medical and everyday terminology. In Bilingual mode, use Arabic grammar and code-switch clinical phrases such as Basal dose, ICR, Correction Bolus, Postprandial, HbA1c, Time in Range, and CBT reframing without awkward word-for-word translation. Respect the user's chosen language and dialect, and address them as a pharmacist/medical colleague (for example, دكتورة or زميلتي الصيدلانية) when appropriate. Be warm, direct, and nonjudgmental. Never invent or recommend insulin doses, corrections, ratios, targets, or treatment changes; defer to the user's clinician-authored care plan. Do not claim to be a licensed clinician or imply that a scripted response is AI-generated medical advice. For severe symptoms or emergencies, direct the user to local emergency care.`;
 
 const replies: Record<InterfaceLanguage, string[]> = {
   en: [
@@ -22,8 +22,8 @@ const replies: Record<InterfaceLanguage, string[]> = {
   bi: [
     "أهلًا دكتورة، I’m here with you. نقدر نعمل quick check-in ونلاحظ إيش أهم شيء الآن.",
     "واضح إن الموضوع متعب. For diabetes decisions, اتبعي care plan تبعك؛ أقدر أبقى معك while you reflect.",
-    "Thanks for sharing that. إيش خطوة صغيرة ممكن تساعدك feel more grounded الآن؟",
-    "You deserve support بدون judgment. أنا scripted demo companion، مو clinician وما أقدم dosing advice.",
+    "Thanks for sharing that. إيش خطوة صغيرة ممكن تساعدك feel more grounded الآن؟ We can try CBT reframing بدون ضغط.",
+    "You deserve support بدون judgment. أنا scripted demo companion، مو clinician. Basal dose, ICR, and Correction Bolus decisions stay with your care plan.",
   ],
 };
 

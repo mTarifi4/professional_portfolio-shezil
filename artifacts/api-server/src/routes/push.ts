@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq, ne } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { Router, type IRouter } from "express";
 import {
   db,
@@ -146,8 +146,20 @@ router.put("/reminders", async (req, res): Promise<void> => {
     return;
   }
   const body = SyncDeviceRemindersBody.safeParse(req.body);
-  if (!body.success || !isValidTimeZone(body.data?.timezone ?? "")) {
+  if (!body.success) {
     res.status(400).json({ error: "A valid timezone and reminder schedule are required." });
+    return;
+  }
+  if (!isValidTimeZone(body.data.timezone)) {
+    res.status(400).json({ error: "A valid timezone and reminder schedule are required." });
+    return;
+  }
+  if (body.data.reminders.some((reminder) =>
+    reminder.kind === "post-meal"
+      ? !reminder.scheduledAt
+      : !reminder.scheduledAt && !reminder.time,
+  )) {
+    res.status(400).json({ error: "Each reminder needs a valid one-time date or daily time." });
     return;
   }
   const deviceKey = hashToken(headers.data["X-Shezil-Device"]);
@@ -170,11 +182,16 @@ router.put("/reminders", async (req, res): Promise<void> => {
       previous?.kind === reminder.kind &&
       previous.time === time &&
       previous.scheduledAt === scheduledAt;
+    const expired =
+      scheduledAt !== null &&
+      Date.now() - new Date(scheduledAt).getTime() > 180_000 &&
+      !(unchanged && previous?.lastSentAt);
+    const alreadyFired = scheduledAt !== null && Boolean(unchanged && previous?.lastSentAt);
     return {
       id: reminder.id,
       title: reminder.title,
       kind: reminder.kind,
-      enabled: reminder.enabled,
+      enabled: reminder.enabled && !expired && !alreadyFired,
       time,
       scheduledAt,
       lastSentAt: unchanged ? previous.lastSentAt : null,
