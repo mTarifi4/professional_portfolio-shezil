@@ -40,6 +40,9 @@ export const ScheduledReminderInputKind = {
   'post-meal': 'post-meal',
 } as const;
 
+/**
+ * Set `time` for a daily reminder or `scheduledAt` for a one-time reminder, not both. Post-meal reminders are always one-time.
+ */
 export interface ScheduledReminderInput {
   /**
      * @minLength 1

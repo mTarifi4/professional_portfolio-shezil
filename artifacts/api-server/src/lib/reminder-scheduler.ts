@@ -1,168 +1,91 @@
-import { createHash } from "node:crypto";
-import { eq } from "drizzle-orm";
-import {
-  db,
-  shezilPushDevicesTable,
-  type StoredReminder,
-} from "@workspace/db";
+import type { ReminderKind } from "@workspace/db";
 import { logger } from "./logger";
-import { configureWebPush, webPush } from "./push-config";
+import type { PushSender } from "./push-config";
+import { CATCH_UP_WINDOW_MS, dueOccurrence } from "./schedule";
+import {
+  claimReminder,
+  deleteDevice,
+  disableMissedOneTimeReminders,
+  listEnabledReminders,
+  releaseClaim,
+} from "./store";
 
 const POLL_INTERVAL_MS = 15_000;
-const PUSH_TTL_SECONDS = 180;
-const ONE_TIME_EXPIRY_MS = PUSH_TTL_SECONDS * 1000;
-let timer: NodeJS.Timeout | undefined;
-let running = false;
 
-function timeZoneParts(date: Date, timezone: string) {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: timezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(date);
-  const get = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
-  return {
-    day: `${get("year")}-${get("month")}-${get("day")}`,
-    time: `${get("hour")}:${get("minute")}`,
-  };
+const NOTIFICATION_BODIES: Record<ReminderKind, string> = {
+  custom: "Your scheduled Shezil reminder is due.",
+  medication: "Your scheduled medication or insulin reminder is due.",
+  "post-meal": "Your scheduled post-meal glucose re-check is due.",
+};
+
+export type SchedulerPassSummary = {
+  checked: number;
+  sent: number;
+  failed: number;
+  expired: number;
+  removedDevices: number;
+};
+
+/** The push service reports the subscription no longer exists. */
+function isGoneSubscription(error: unknown) {
+  if (typeof error !== "object" || error === null || !("statusCode" in error)) return false;
+  return error.statusCode === 404 || error.statusCode === 410;
 }
 
-function deviceTokenHash(token: string) {
-  return createHash("sha256").update(token).digest("hex");
-}
+/** Delivers every reminder that is due at `now`; safe to run concurrently with itself. */
+export async function runSchedulerPass(now: Date, send: PushSender): Promise<SchedulerPassSummary> {
+  const expired = await disableMissedOneTimeReminders(now);
+  const candidates = await listEnabledReminders();
+  const summary: SchedulerPassSummary = { checked: candidates.length, sent: 0, failed: 0, expired, removedDevices: 0 };
+  const removedDevices = new Set<string>();
 
-function isDue(reminder: StoredReminder, now: Date, timezone: string) {
-  if (!reminder.enabled) return false;
-  if (reminder.kind === "post-meal") {
-    return Boolean(
-      reminder.scheduledAt &&
-        !reminder.lastSentAt &&
-        new Date(reminder.scheduledAt).getTime() <= now.getTime(),
-    );
-  }
-  if (!reminder.time) return false;
-  const local = timeZoneParts(now, timezone);
-  const lastSentDay = reminder.lastSentAt
-    ? timeZoneParts(new Date(reminder.lastSentAt), timezone).day
-    : null;
-  return reminder.time === local.time && lastSentDay !== local.day;
-}
+  for (const reminder of candidates) {
+    if (removedDevices.has(reminder.deviceKey)) continue;
+    const occurrence = dueOccurrence(reminder, reminder.timezone, now);
+    if (!occurrence || !(await claimReminder(reminder, occurrence, now))) continue;
 
-async function runSchedulerPass() {
-  if (running) return;
-  running = true;
-  try {
-    configureWebPush();
-    const devices = await db.select().from(shezilPushDevicesTable);
-    const now = new Date();
-
-    for (const device of devices) {
-      let local: ReturnType<typeof timeZoneParts>;
-      try {
-        local = timeZoneParts(now, device.timezone);
-      } catch {
-        logger.warn({ deviceKey: deviceTokenHash(device.deviceKey) }, "Skipping reminders with an invalid timezone");
+    const expiresAt = occurrence.getTime() + CATCH_UP_WINDOW_MS;
+    const payload = {
+      title: reminder.title,
+      body: NOTIFICATION_BODIES[reminder.kind],
+      tag: `${reminder.id}-${occurrence.toISOString()}`,
+      url: "/planner",
+      expiresAt,
+    };
+    try {
+      await send(reminder, JSON.stringify(payload), Math.ceil((expiresAt - now.getTime()) / 1000));
+      summary.sent += 1;
+    } catch (error) {
+      if (isGoneSubscription(error)) {
+        await deleteDevice(reminder.deviceKey);
+        removedDevices.add(reminder.deviceKey);
+        summary.removedDevices += 1;
         continue;
       }
-      let reminders = [...device.reminders];
-      for (const reminder of reminders) {
-        const scheduledAt = reminder.scheduledAt ? new Date(reminder.scheduledAt).getTime() : null;
-        if (
-          reminder.enabled &&
-          scheduledAt !== null &&
-          now.getTime() - scheduledAt > ONE_TIME_EXPIRY_MS &&
-          !reminder.lastSentAt
-        ) {
-          reminders = reminders.map((item) =>
-            item.id === reminder.id ? { ...item, enabled: false } : item,
-          );
-          await db
-            .update(shezilPushDevicesTable)
-            .set({ reminders, updatedAt: new Date() })
-            .where(eq(shezilPushDevicesTable.deviceKey, device.deviceKey));
-          continue;
-        }
-        if (!isDue(reminder, now, device.timezone)) continue;
-        const payload = {
-          title: reminder.title,
-          body:
-            reminder.kind === "post-meal"
-              ? "Your scheduled post-meal glucose re-check is due."
-              : reminder.kind === "medication"
-                ? "Your scheduled medication or insulin reminder is due."
-                : "Your scheduled Shezil reminder is due.",
-          tag: `${reminder.id}-${local.day}`,
-          url: "/planner",
-          expiresAt: now.getTime() + PUSH_TTL_SECONDS * 1000,
-        };
-        try {
-          await webPush.sendNotification(
-            {
-              endpoint: device.endpoint,
-              keys: { p256dh: device.p256dh, auth: device.auth },
-            },
-            JSON.stringify(payload),
-            { TTL: PUSH_TTL_SECONDS },
-          );
-          const sentAt = now.toISOString();
-          reminders = reminders.map((item) =>
-            item.id === reminder.id
-              ? {
-                  ...item,
-                  lastSentAt: sentAt,
-                  enabled: item.kind === "post-meal" ? false : item.enabled,
-                }
-              : item,
-          );
-          await db
-            .update(shezilPushDevicesTable)
-            .set({ reminders, updatedAt: new Date() })
-            .where(eq(shezilPushDevicesTable.deviceKey, device.deviceKey));
-        } catch (error) {
-          const statusCode =
-            typeof error === "object" && error !== null && "statusCode" in error
-              ? Number(error.statusCode)
-              : undefined;
-          if (statusCode === 404 || statusCode === 410) {
-            await db
-              .delete(shezilPushDevicesTable)
-              .where(eq(shezilPushDevicesTable.deviceKey, device.deviceKey));
-            logger.info(
-              { deviceKey: deviceTokenHash(device.deviceKey), statusCode },
-              "Removed an expired browser push subscription",
-            );
-            break;
-          }
-          logger.warn(
-            { err: error, reminderId: reminder.id },
-            "Could not deliver a scheduled browser notification",
-          );
-        }
-      }
+      await releaseClaim(reminder, now);
+      summary.failed += 1;
+      logger.warn({ err: error, reminderId: reminder.id }, "Could not deliver a scheduled reminder");
     }
-  } catch (error) {
-    logger.error({ err: error }, "Reminder scheduler pass failed");
-  } finally {
-    running = false;
   }
+  return summary;
 }
 
-export function startReminderScheduler() {
-  if (timer) return;
-  if (!process.env.SESSION_SECRET) {
-    logger.warn("Web Push scheduler is disabled because SESSION_SECRET is not configured");
-    return;
-  }
-  timer = setInterval(() => void runSchedulerPass(), POLL_INTERVAL_MS);
-  timer.unref();
-  void runSchedulerPass();
-  logger.info({ intervalMs: POLL_INTERVAL_MS }, "Web Push reminder scheduler started");
-}
-
-export function hashDeviceToken(token: string) {
-  return deviceTokenHash(token);
+export function startReminderScheduler(send: PushSender): void {
+  let running = false;
+  const tick = async () => {
+    if (running) return;
+    running = true;
+    try {
+      const summary = await runSchedulerPass(new Date(), send);
+      const eventful = summary.sent + summary.failed + summary.expired + summary.removedDevices > 0;
+      logger[eventful ? "info" : "debug"](summary, "Reminder scheduler pass complete");
+    } catch (error) {
+      logger.error({ err: error }, "Reminder scheduler pass failed");
+    } finally {
+      running = false;
+    }
+  };
+  setInterval(() => void tick(), POLL_INTERVAL_MS);
+  void tick();
+  logger.info({ intervalMs: POLL_INTERVAL_MS }, "Reminder scheduler started");
 }

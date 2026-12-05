@@ -1,48 +1,19 @@
-import { createECDH, createHmac } from "node:crypto";
 import webPush from "web-push";
+import { env } from "./env";
 
-const P256_ORDER = BigInt(
-  "0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
-);
+export type PushTarget = { endpoint: string; p256dh: string; auth: string };
+export type PushSender = (target: PushTarget, payload: string, ttlSeconds: number) => Promise<void>;
 
-let cachedPublicKey: string | undefined;
+const vapidDetails = {
+  subject: env.VAPID_SUBJECT,
+  publicKey: env.VAPID_PUBLIC_KEY,
+  privateKey: env.VAPID_PRIVATE_KEY,
+};
 
-function getSubject(): string {
-  if (process.env.WEB_PUSH_SUBJECT) return process.env.WEB_PUSH_SUBJECT;
-  const domain =
-    process.env.REPLIT_DOMAINS?.split(",")[0]?.trim() ||
-    process.env.REPLIT_DEV_DOMAIN?.trim();
-  return domain
-    ? `https://${domain.replace(/^https?:\/\//, "")}`
-    : "https://localhost";
-}
-
-export function configureWebPush(): string {
-  if (cachedPublicKey) return cachedPublicKey;
-
-  const sessionSecret = process.env.SESSION_SECRET;
-  if (!sessionSecret) {
-    throw new Error("Push notification signing is not configured.");
-  }
-
-  // Derive a dedicated, stable P-256 VAPID key with a domain-separated seed.
-  // The private value stays in this server process and is never returned.
-  const digest = createHmac("sha256", sessionSecret)
-    .update("shezil-web-push-vapid-v1")
-    .digest();
-  const scalar = (BigInt(`0x${digest.toString("hex")}`) % (P256_ORDER - 1n)) + 1n;
-  const privateKey = Buffer.from(scalar.toString(16).padStart(64, "0"), "hex");
-  const ecdh = createECDH("prime256v1");
-  ecdh.setPrivateKey(privateKey);
-  const publicKey = ecdh.getPublicKey(undefined, "uncompressed").toString("base64url");
-
-  webPush.setVapidDetails(
-    getSubject(),
-    publicKey,
-    privateKey.toString("base64url"),
+export const sendPush: PushSender = async (target, payload, ttlSeconds) => {
+  await webPush.sendNotification(
+    { endpoint: target.endpoint, keys: { p256dh: target.p256dh, auth: target.auth } },
+    payload,
+    { TTL: ttlSeconds, vapidDetails },
   );
-  cachedPublicKey = publicKey;
-  return publicKey;
-}
-
-export { webPush };
+};

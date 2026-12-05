@@ -123,7 +123,7 @@ export const SyncDeviceRemindersBody = zod.object({
   "enabled": zod.boolean(),
   "time": zod.string().regex(syncDeviceRemindersBodyRemindersItemTimeRegExp).optional(),
   "scheduledAt": zod.coerce.date().optional()
-})).max(syncDeviceRemindersBodyRemindersMax)
+}).describe('Set `time` for a daily reminder or `scheduledAt` for a one-time reminder, not both. Post-meal reminders are always one-time.')).max(syncDeviceRemindersBodyRemindersMax)
 })
 
 export const SyncDeviceRemindersResponse = zod.object({

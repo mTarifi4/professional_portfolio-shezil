@@ -69,11 +69,8 @@ function reminderPayload(reminders: ReminderForPush[]) {
 }
 
 export async function enableBackgroundReminders(reminders: ReminderForPush[]) {
-  if (!("Notification" in window) || !("serviceWorker" in navigator)) {
-    throw new Error("This browser does not support Web Push notifications.");
-  }
-  if (!("PushManager" in window)) {
-    throw new Error("Push notifications are unavailable in this browser context. On iPhone, install Shezil to the Home Screen first.");
+  if (!("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+    throw new Error("This browser does not support push notifications. Use a current version of Chrome, Edge, or Firefox.");
   }
   const permission =
     Notification.permission === "granted"
