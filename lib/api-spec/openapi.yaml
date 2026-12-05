@@ -40,12 +40,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PushPublicKeyResponse"
-        "503":
-          description: Push is not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
   /push/subscription:
     put:
       operationId: upsertPushSubscription
@@ -187,6 +181,9 @@ components:
       required: [subscribed]
     ScheduledReminderInput:
       type: object
+      description: >-
+        Set `time` for a daily reminder or `scheduledAt` for a one-time
+        reminder, not both. Post-meal reminders are always one-time.
       properties:
         id:
           type: string

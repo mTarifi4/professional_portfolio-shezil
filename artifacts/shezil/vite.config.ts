@@ -27,6 +27,11 @@ if (!basePath) {
   );
 }
 
+// Replit routes /api to the API server; locally, Vite forwards it there.
+const apiProxy = {
+  '/api': `http://localhost:${process.env.API_PORT ?? '8080'}`,
+};
+
 export default defineConfig({
   base: basePath,
   plugins: [
@@ -72,10 +77,12 @@ export default defineConfig({
     fs: {
       strict: true,
     },
+    proxy: apiProxy,
   },
   preview: {
     port,
     host: '0.0.0.0',
     allowedHosts: true,
+    proxy: apiProxy,
   },
 });

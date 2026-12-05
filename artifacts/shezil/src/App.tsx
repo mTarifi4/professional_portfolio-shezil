@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { VoiceAssistant } from './VoiceAssistant';
 import { PwaInstallCard } from './components/PwaInstallCard';
-import { getScriptedCompanionReply, type InterfaceLanguage } from './lib/companion';
+import { getScriptedCompanionReply } from './lib/companion';
 import {
   disableBackgroundReminders,
   enableBackgroundReminders,
@@ -22,12 +22,12 @@ type LogType = 'glucose' | 'meal' | 'insulin' | 'ketone' | 'activity' | 'mood';
 type Log = { id: string; type: LogType; timestamp: string; value: string; unit: string; notes: string; tag: string };
 type CBTRecord = { id: string; trigger: string; thought: string; emotion: string; intensity: number; distortion: string; evidenceFor: string; evidenceAgainst: string; alternative: string; reRatedIntensity: number; createdAt: string };
 type Reminder = { id: string; title: string; time?: string; scheduledAt?: string; lastSentAt?: string | null; kind?: ReminderKind; enabled: boolean };
-type Settings = { language: InterfaceLanguage; targetLow: number; targetHigh: number; postMealTarget: number; icrByMeal: { breakfast: number; lunch: number; dinner: number }; isf: number; voiceEnabled: boolean; wakeEnabled: boolean; speechSpeed: number; notifications: boolean };
+type Settings = { targetLow: number; targetHigh: number; postMealTarget: number; icrByMeal: { breakfast: number; lunch: number; dinner: number }; isf: number; voiceEnabled: boolean; wakeEnabled: boolean; speechSpeed: number; notifications: boolean };
 type ChatMessage = { role: 'user' | 'companion'; text: string };
 type Store = { logs: Log[]; journal: CBTRecord[]; reminders: Reminder[]; settings: Settings };
 
 const KEYS = { logs: 'shezil.logs.v1', journal: 'shezil.journal.v1', reminders: 'shezil.reminders.v1', settings: 'shezil.settings.v1' };
-const defaultSettings: Settings = { language: 'en', targetLow: 70, targetHigh: 180, postMealTarget: 180, icrByMeal: { breakfast: 12, lunch: 14, dinner: 13 }, isf: 50, voiceEnabled: false, wakeEnabled: false, speechSpeed: 1, notifications: false };
+const defaultSettings: Settings = { targetLow: 70, targetHigh: 180, postMealTarget: 180, icrByMeal: { breakfast: 12, lunch: 14, dinner: 13 }, isf: 50, voiceEnabled: false, wakeEnabled: false, speechSpeed: 1, notifications: false };
 const starterReminders: Reminder[] = [
   { id: 'r1', title: 'Morning check-in', kind: 'custom', time: '08:00', enabled: true },
   { id: 'r2', title: 'Pause for lunch', kind: 'custom', time: '12:30', enabled: true },
@@ -62,7 +62,6 @@ const icons: Record<string, ReactNode> = {
   '/planner': <CalendarDays size={18} />, '/settings': <SettingsIcon size={18} />,
 };
 const routeNames = { '/': 'Today', '/logbook': 'Logbook', '/journal': 'Journal', '/planner': 'Planner', '/settings': 'Settings' };
-const arNames: Record<string, string> = { '/': 'اليوم', '/logbook': 'السجل', '/journal': 'اليوميات', '/planner': 'المخطط', '/settings': 'الإعدادات' };
 const niceDate = (s: string) => new Date(s).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const typeLabels: Record<LogType, string> = { glucose: 'Glucose', meal: 'Meal', insulin: 'Insulin · as entered', ketone: 'Ketone', activity: 'Activity', mood: 'Mood' };
 
@@ -75,12 +74,11 @@ function App() {
   const [toast, setToast] = useState('');
   const [modal, setModal] = useState<LogType | 'bolus' | null>(null);
   const [chat, setChat] = useState<ChatMessage[]>([
-    { role: 'companion', text: getScriptedCompanionReply(settings.language, 0) },
+    { role: 'companion', text: getScriptedCompanionReply(0) },
   ]);
   const [chatText, setChatText] = useState('');
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
-  const isArabic = settings.language === 'ar';
   const notify = (message: string) => setToast(message);
   useEffect(() => { localStorage.setItem(KEYS.logs, JSON.stringify(logs)); }, [logs]);
   useEffect(() => { localStorage.setItem(KEYS.journal, JSON.stringify(journal)); }, [journal]);
@@ -188,26 +186,25 @@ function App() {
   };
   const sendChat = (event: FormEvent) => {
     event.preventDefault(); const text = chatText.trim(); if (!text) return;
-    const response = getScriptedCompanionReply(settings.language, chat.filter((item) => item.role === 'user').length + 1);
+    const response = getScriptedCompanionReply(chat.filter((item) => item.role === 'user').length + 1);
     setChat((old) => [...old, { role: 'user', text }, { role: 'companion', text: response }]); setChatText('');
   };
   const path = location.startsWith('/logbook') ? '/logbook' : location.startsWith('/journal') ? '/journal' : location.startsWith('/planner') ? '/planner' : location.startsWith('/settings') ? '/settings' : '/';
-  const pageTitle = isArabic ? arNames[path] : routeNames[path];
   return (
-    <div className={`app-shell ${isArabic ? 'rtl' : ''}`} lang={isArabic ? 'ar' : 'en'} dir={isArabic ? 'rtl' : 'ltr'}>
+    <div className="app-shell">
       <div className="layout">
         <aside className="sidebar" aria-label="Main navigation">
           <div className="brand"><span className="brand-mark"><Heart size={19} /></span><span className="brand-name">shezil</span></div>
           <nav className="nav-list">
-            {Object.entries(routeNames).map(([href, label]) => <Link key={href} href={href} className={`nav-link ${path === href ? 'active' : ''}`} data-testid={`link-nav-${href === '/' ? 'home' : href.slice(1)}`}><span className="nav-icon">{icons[href]}</span><span className="nav-label">{isArabic ? arNames[href] : label}</span></Link>)}
+            {Object.entries(routeNames).map(([href, label]) => <Link key={href} href={href} className={`nav-link ${path === href ? 'active' : ''}`} data-testid={`link-nav-${href === '/' ? 'home' : href.slice(1)}`}><span className="nav-icon">{icons[href]}</span><span className="nav-label">{label}</span></Link>)}
           </nav>
           <div className="sidebar-note"><strong>A softer space to check in.</strong><br />Your entries stay in this browser. This demo is not a medical device or care service.</div>
           <div className="side-bottom"><span>LOCAL PREVIEW</span><span>v1.0</span></div>
         </aside>
         <main className="main">
           <header className="topbar">
-            <div><div className="eyebrow">YOUR PERSONAL COMPANION</div><h1 className="page-title">{pageTitle}</h1></div>
-            <div className="top-actions"><span className="date-chip">{new Date().toLocaleDateString(isArabic ? 'ar' : 'en', { weekday: 'short', month: 'short', day: 'numeric' })}</span><span className="avatar-chip" aria-label="Your space">S</span></div>
+            <div><div className="eyebrow">YOUR PERSONAL COMPANION</div><h1 className="page-title">{routeNames[path]}</h1></div>
+            <div className="top-actions"><span className="date-chip">{new Date().toLocaleDateString('en', { weekday: 'short', month: 'short', day: 'numeric' })}</span><span className="avatar-chip" aria-label="Your space">S</span></div>
           </header>
           <Switch>
             <Route path="/"><Dashboard currentGlucose={currentGlucose} rangeFlag={rangeFlag} average={average} tir={tir} a1c={estimatedA1c} logs={sortedLogs} targetLow={settings.targetLow} targetHigh={settings.targetHigh} onQuick={setModal} chat={chat} chatText={chatText} setChatText={setChatText} sendChat={sendChat} /></Route>
@@ -219,10 +216,10 @@ function App() {
           </Switch>
         </main>
         <nav className="bottom-nav" aria-label="Mobile navigation">
-          {Object.entries(routeNames).map(([href, label]) => <Link key={href} href={href} className={`bottom-link ${path === href ? 'active' : ''}`} data-testid={`mobile-nav-${href === '/' ? 'home' : href.slice(1)}`}><span>{icons[href]}</span><span>{isArabic ? arNames[href] : label}</span></Link>)}
+          {Object.entries(routeNames).map(([href, label]) => <Link key={href} href={href} className={`bottom-link ${path === href ? 'active' : ''}`} data-testid={`mobile-nav-${href === '/' ? 'home' : href.slice(1)}`}><span>{icons[href]}</span><span>{label}</span></Link>)}
         </nav>
       </div>
-      <VoiceAssistant language={settings.language} voiceEnabled={settings.voiceEnabled} speechSpeed={settings.speechSpeed} wakeEnabled={settings.wakeEnabled} onSaveLog={saveLog} notify={notify} />
+      <VoiceAssistant voiceEnabled={settings.voiceEnabled} speechSpeed={settings.speechSpeed} wakeEnabled={settings.wakeEnabled} onSaveLog={saveLog} notify={notify} />
       {modal && <LogModal type={modal} onClose={() => setModal(null)} onSave={saveLog} />}
       {toast && <div className="toast" role="status" data-testid="status-toast">{toast}</div>}
     </div>
@@ -484,7 +481,7 @@ function Planner({ reminders, setReminders, notify, notificationsEnabled }: {
   };
   return <div className="page-stack">
     <p className="page-intro">{notificationsEnabled
-      ? 'Background reminders are enabled for this browser. Schedules sync to the notification server; delivery still depends on internet access and device notification settings.'
+      ? 'Background reminders are on for this browser. They arrive while your browser is running, even with Shezil closed.'
       : 'Build gentle anchors into your day. Schedules stay on this device until you enable Reminders in Settings.'}</p>
     <section className="card glass">
       <div className="section-heading"><h2>{editing ? 'Edit reminder' : 'Add a reminder'}</h2><span className="eyebrow">YOUR RHYTHM</span></div>
@@ -560,9 +557,8 @@ function SettingsPage({ settings, updateSetting, onReset, logs, journal, reminde
   return <div className="page-stack">
     <p className="page-intro">Most Shezil data stays in this browser. Enabling background alerts syncs reminder schedules and a browser push subscription to the notification server.</p>
     <section className="card glass">
-      <div className="section-heading"><h2>Language & layout</h2><span className="eyebrow">PERSONALIZE</span></div>
+      <div className="section-heading"><h2>Layout</h2><span className="eyebrow">PERSONALIZE</span></div>
       <div className="form-grid">
-        <div className="form-group"><label htmlFor="language-select">Interface language</label><select id="language-select" className="select-field" value={settings.language} onChange={(event) => updateSetting('language', event.target.value as Settings['language'])} data-testid="select-language"><option value="en">English · LTR</option><option value="ar">العربية · RTL</option><option value="bi">Bilingual (عربي + English)</option></select><small>{settings.language === 'bi' ? 'Companion text and speech blend conversational Arabic with English clinical terms; layout stays LTR.' : 'Navigation supports English and Arabic direction.'}</small></div>
         <div className="form-group"><label htmlFor="layout-select">Page density</label><select id="layout-select" className="select-field" value={layout} onChange={(event) => setLayoutChoice(event.target.value)} data-testid="select-layout"><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select><small>Choose a roomier or more condensed layout.</small></div>
       </div>
     </section>
@@ -588,16 +584,16 @@ function SettingsPage({ settings, updateSetting, onReset, logs, journal, reminde
       <div className="section-heading"><h2>Preferences</h2><span className="eyebrow">ON THIS DEVICE</span></div>
       {toggle('Voice playback', 'Use browser text-to-speech for brief acknowledgements; available voices depend on your device.', settings.voiceEnabled, () => updateSetting('voiceEnabled', !settings.voiceEnabled), <Wind size={16} />)}
       {settings.voiceEnabled && <div className="form-group" style={{ padding: '12px 0' }}><label htmlFor="speech-speed">Speech speed · {settings.speechSpeed.toFixed(1)}×</label><input id="speech-speed" type="range" min=".7" max="1.4" step=".1" value={settings.speechSpeed} onChange={(event) => updateSetting('speechSpeed', Number(event.target.value))} /></div>}
-      {toggle('Ambient wake word', 'Optional browser speech recognition while this page is open and visible. Audio may be processed by your browser’s speech provider. Say “Hey Shezil” or “هاي شيزيل”.', settings.wakeEnabled, () => updateSetting('wakeEnabled', !settings.wakeEnabled), <Mic size={16} />)}
+      {toggle('Ambient wake word', 'Optional browser speech recognition while this page is open and visible. Audio may be processed by your browser’s speech provider. Say “Hey Shezil”.', settings.wakeEnabled, () => updateSetting('wakeEnabled', !settings.wakeEnabled), <Mic size={16} />)}
       {toggle('Reminders', settings.notifications
-        ? 'Background alerts are active for this browser. Reminder titles, times, and a push subscription are on the notification server; glucose logs and CBT entries stay local.'
+        ? 'Alerts are active for this browser. Reminder titles, times, and a push subscription are on the notification server; glucose logs and CBT entries stay local.'
         : pushSupported
-          ? 'Enable server-scheduled alerts for medication/insulin, post-meal re-checks, and custom reminders—even when Shezil is closed. Reminder titles/times and a push subscription sync; glucose logs and CBT entries stay local.'
-          : 'Background push is not supported in this browser context. Install Shezil to the Home Screen on supported iPhones or try a supported browser.',
+          ? 'Get alerts for medication/insulin, post-meal re-checks, and custom reminders while your browser is running, even with Shezil closed. Reminder titles/times and a push subscription sync; glucose logs and CBT entries stay local.'
+          : 'This browser does not support push notifications. Use a current version of Chrome, Edge, or Firefox.',
       settings.notifications, () => void toggleReminders(), <Bell size={16} />, (!pushSupported && !settings.notifications) || reminderBusy)}
       {reminderError && <div className="notice warn" role="status">{reminderError}</div>}
       {reminderBusy && <p className="page-intro" role="status">Updating notification permission and schedule…</p>}
-      {settings.notifications && <p className="page-intro">Delivery is best-effort and requires internet access, notification permission, an installed/eligible browser, and the notification server to be online. These alerts are reminders, not medical monitoring.</p>}
+      {settings.notifications && <p className="page-intro">Delivery is best-effort: it needs internet access, notification permission, your browser running, and the notification server online. A reminder more than 10 minutes late is skipped. These alerts are reminders, not medical monitoring.</p>}
     </section>
     <section className="card glass">
       <div className="section-heading"><h2>Your local data</h2><span className="eyebrow">PRIVATE BY DESIGN</span></div>

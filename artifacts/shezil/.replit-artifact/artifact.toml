@@ -1,7 +1,7 @@
 kind = "web"
 previewPath = "/"
 title = "Shezil – T1D Companion"
-description = "A bilingual-friendly personal companion for people living with type 1 diabetes, combining glucose and meal logging, mood journaling, gentle reminders, and clinician-configured settings."
+description = "A personal companion for people living with type 1 diabetes, combining glucose and meal logging, mood journaling, gentle reminders, and clinician-configured settings."
 version = "1.0.0"
 id = "artifacts/shezil"
 router = "path"
